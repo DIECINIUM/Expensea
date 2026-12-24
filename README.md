@@ -117,6 +117,18 @@ Use only the origin in `AI_BASE_URL`; the API appends `/api/chat`. If Ollama run
 directly on the same Mac while SpendGraph runs in Docker, use
 `http://host.docker.internal:11434` rather than container-local `127.0.0.1`.
 
+To run extraction with Gemini instead, set:
+
+```dotenv
+AI_PROVIDER=gemini
+AI_BASE_URL=https://generativelanguage.googleapis.com
+AI_MODEL=gemini-2.0-flash
+AI_API_KEY=your_private_gemini_key
+AI_REQUEST_TIMEOUT_SECONDS=120
+AI_MAX_ATTEMPTS=2
+AI_RETRY_BACKOFF_SECONDS=0.25
+```
+
 Never commit a private host, access token, or `.env`. AI configuration is
 server-only and is never exposed through a `VITE_*` browser variable.
 
@@ -126,6 +138,8 @@ configuration; invalid output and client-side provider rejection fail immediatel
 After restarting `make dev`, use **AI inbox → Extract a quick note**. The dashboard
 will display the proposed kind, exact amount/currency, merchant or counterparty,
 category suggestion, tags, confidence, and deterministic review reasons.
+The same structured model analysis powers Gmail receipts, Keep notes, OCR notes,
+and bank-statement uploads before they enter the review queue.
 
 For Google Keep:
 

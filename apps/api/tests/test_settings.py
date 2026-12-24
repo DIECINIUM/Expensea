@@ -77,6 +77,36 @@ def test_ollama_settings_are_server_only_and_typed() -> None:
     assert settings.ai_review_confidence_threshold == 0.9
 
 
+def test_gemini_settings_require_api_key() -> None:
+    with pytest.raises(ValidationError, match="AI_API_KEY"):
+        Settings(
+            _env_file=None,
+            ai_provider="gemini",
+            ai_base_url="https://generativelanguage.googleapis.com",
+            ai_model="gemini-2.0-flash",
+            ai_api_key="",
+        )
+
+
+def test_gemini_settings_are_server_only_and_typed() -> None:
+    settings = Settings(
+        _env_file=None,
+        ai_provider="gemini",
+        ai_base_url="https://generativelanguage.googleapis.com/",
+        ai_model=" gemini-2.0-flash ",
+        ai_api_key=" test-secret-key ",
+        ai_request_timeout_seconds=45,
+        ai_max_attempts=2,
+        ai_retry_backoff_seconds=0.25,
+    )
+
+    assert settings.ai_provider is AIProvider.GEMINI
+    assert settings.ai_base_url == "https://generativelanguage.googleapis.com"
+    assert settings.ai_model == "gemini-2.0-flash"
+    assert settings.ai_api_key == "test-secret-key"
+    assert settings.ai_request_timeout_seconds == 45
+
+
 def test_reconciliation_settings_are_typed_and_conservative() -> None:
     settings = Settings(
         _env_file=None,
