@@ -356,6 +356,8 @@ class FinancialEventProposalType:
     confidence: str
     status: ProposalStatusValue
     review_reasons: list[str]
+    review_comment: str | None
+    review_iteration: int
     provider: str
     model: str
     prompt_version: str
@@ -501,6 +503,12 @@ class SubmitFinancialNoteInput:
 class ImportGoogleKeepNoteInput:
     filename: str
     content: str
+
+
+@strawberry.input
+class RereviewFinancialProposalInput:
+    id: strawberry.ID
+    comment: str
 
 
 @strawberry.type

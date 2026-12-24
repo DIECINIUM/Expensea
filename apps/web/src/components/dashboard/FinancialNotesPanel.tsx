@@ -1,5 +1,6 @@
 import {
   BrainCircuit,
+  Camera,
   Check,
   FileJson,
   Inbox,
@@ -15,20 +16,25 @@ import {
   APPROVE_FINANCIAL_PROPOSAL_MUTATION,
   IMPORT_GOOGLE_KEEP_NOTE_MUTATION,
   REJECT_FINANCIAL_PROPOSAL_MUTATION,
+  REREVIEW_FINANCIAL_PROPOSAL_MUTATION,
   SUBMIT_FINANCIAL_NOTE_MUTATION,
   type ApproveFinancialProposalMutationData,
   type FinancialEventProposalData,
   type ImportGoogleKeepNoteMutationData,
   type ImportGoogleKeepNoteMutationVariables,
   type RejectFinancialProposalMutationData,
+  type RereviewFinancialProposalMutationData,
+  type RereviewFinancialProposalMutationVariables,
   type ReviewFinancialProposalMutationVariables,
   type SubmitFinancialNoteMutationData,
   type SubmitFinancialNoteMutationVariables,
 } from '../../graphql/financial-proposals';
+import { extractTextFromImage } from '../../lib/ocr';
 import { formatMoney } from '../../lib/ledger-formatters';
 import { mutationProblem, readableEnum } from '../../lib/management-values';
 
 const KEEP_DOCUMENT_LIMIT_BYTES = 65_536;
+const OCR_LABELS = ['OCR', 'Bill'];
 
 interface Feedback {
   readonly confirmation: string | null;
@@ -82,9 +88,12 @@ function parseLabels(value: string): string[] {
 }
 
 function reviewedMessage(
-  action: 'approve' | 'reject',
+  action: 'approve' | 'reject' | 'rereview',
   status?: FinancialEventProposalData['status'],
 ): string {
+  if (action === 'rereview') {
+    return 'Proposal refreshed with your comment. Review the updated suggestion.';
+  }
   if (status === 'RECONCILIATION_REVIEW') {
     return 'Proposal moved to duplicate review. Choose merge or keep separate.';
   }
@@ -107,14 +116,21 @@ export function FinancialNotesPanel({
     confirmation: null,
     error: null,
   });
+  const [ocrFeedback, setOcrFeedback] = useState<Feedback>({
+    confirmation: null,
+    error: null,
+  });
   const [reviewFeedback, setReviewFeedback] = useState<Feedback>({
     confirmation: null,
     error: null,
   });
   const [isImporting, setIsImporting] = useState(false);
+  const [isOcrImporting, setIsOcrImporting] = useState(false);
+  const [isCameraReady, setIsCameraReady] = useState(false);
+  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [reviewing, setReviewing] = useState<{
     readonly id: string;
-    readonly action: 'approve' | 'reject';
+    readonly action: 'approve' | 'reject' | 'rereview';
   } | null>(null);
   const [submitNote, { loading: isSubmitting }] = useMutation<
     SubmitFinancialNoteMutationData,
@@ -132,6 +148,10 @@ export function FinancialNotesPanel({
     RejectFinancialProposalMutationData,
     ReviewFinancialProposalMutationVariables
   >(REJECT_FINANCIAL_PROPOSAL_MUTATION);
+  const [rereviewProposalMutation] = useMutation<
+    RereviewFinancialProposalMutationData,
+    RereviewFinancialProposalMutationVariables
+  >(REREVIEW_FINANCIAL_PROPOSAL_MUTATION);
 
   const refreshAfterMutation = async (
     confirmation: string,
@@ -261,6 +281,147 @@ export function FinancialNotesPanel({
     } finally {
       setIsImporting(false);
       input.value = '';
+    }
+  };
+
+  const requestCameraAccess = async () => {
+    setOcrFeedback({ confirmation: null, error: null });
+    if (!globalThis.navigator?.mediaDevices?.getUserMedia) {
+      setOcrFeedback({
+        confirmation: null,
+        error: 'Camera access is not available in this browser.',
+      });
+      return;
+    }
+
+    try {
+      const stream = await globalThis.navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+      });
+      stream.getTracks().forEach((track) => {
+        track.stop();
+      });
+      setIsCameraReady(true);
+      setOcrFeedback({
+        confirmation: 'Camera access granted. Capture a bill image to extract text.',
+        error: null,
+      });
+    } catch {
+      setOcrFeedback({
+        confirmation: null,
+        error:
+          'Camera permission was denied. Allow access in your browser and try again.',
+      });
+    }
+  };
+
+  const importReceiptImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+    setOcrFeedback({ confirmation: null, error: null });
+    setIsOcrImporting(true);
+    try {
+      const extractedText = await extractTextFromImage(file);
+      if (extractedText.length < 2) {
+        setOcrFeedback({
+          confirmation: null,
+          error:
+            'No readable bill text was detected. Capture a clearer image and try again.',
+        });
+        return;
+      }
+      const response = await submitNote({
+        variables: {
+          input: {
+            note: extractedText,
+            sourceTimestamp: new Date().toISOString(),
+            clientRequestId: globalThis.crypto.randomUUID(),
+            labels: OCR_LABELS,
+          },
+        },
+      });
+      const result = response.data?.submitFinancialNote;
+      const problem = mutationProblem(result);
+      if (problem) {
+        setOcrFeedback({ confirmation: null, error: problem });
+        return;
+      }
+      if (result?.__typename !== 'SubmitFinancialNoteSuccess') {
+        setOcrFeedback({
+          confirmation: null,
+          error: 'The API did not confirm the bill extraction proposal.',
+        });
+        return;
+      }
+      await refreshAfterMutation(
+        'Bill extracted with OCR and added to the review queue.',
+        setOcrFeedback,
+      );
+    } catch (error) {
+      const unsupported =
+        error instanceof Error && error.message === 'OCR_UNSUPPORTED';
+      setOcrFeedback({
+        confirmation: null,
+        error: unsupported
+          ? 'Your browser does not support on-device OCR yet. Use a supported browser or add a quick note instead.'
+          : 'The bill could not be processed with OCR. Try a clearer image or better lighting.',
+      });
+    } finally {
+      setIsOcrImporting(false);
+      input.value = '';
+    }
+  };
+
+  const rereviewProposal = async (proposalId: string) => {
+    const comment = reviewComments[proposalId]?.trim() ?? '';
+    setReviewFeedback({ confirmation: null, error: null });
+    if (comment.length < 3) {
+      setReviewFeedback({
+        confirmation: null,
+        error: 'Add a short review comment before requesting new suggestions.',
+      });
+      return;
+    }
+
+    setReviewing({ id: proposalId, action: 'rereview' });
+    try {
+      const response = await rereviewProposalMutation({
+        variables: {
+          input: {
+            id: proposalId,
+            comment,
+          },
+        },
+      });
+      const result = response.data?.rereviewFinancialProposal;
+      const problem = mutationProblem(result);
+      if (problem) {
+        setReviewFeedback({ confirmation: null, error: problem });
+        return;
+      }
+      if (result?.__typename !== 'ReviewFinancialProposalSuccess') {
+        setReviewFeedback({
+          confirmation: null,
+          error: 'The API did not confirm proposal re-review.',
+        });
+        return;
+      }
+      setReviewComments((current) => ({ ...current, [proposalId]: '' }));
+      await refreshAfterMutation(
+        reviewedMessage('rereview'),
+        setReviewFeedback,
+      );
+    } catch {
+      setReviewFeedback({
+        confirmation: null,
+        error:
+          'The proposal could not be re-reviewed. Check the API connection and try again.',
+      });
+    } finally {
+      setReviewing(null);
     }
   };
 
@@ -468,6 +629,65 @@ export function FinancialNotesPanel({
             )}
           </div>
 
+          <div className="rounded-2xl border border-slate-200 p-4">
+            <div className="flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700">
+                <Camera className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-slate-800">
+                  OCR bill capture
+                </h3>
+                <p className="mt-1 text-[11px] leading-4 text-slate-600">
+                  Allow camera access, capture a bill, and extract text into
+                  the same AI review queue.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void requestCameraAccess();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Camera className="size-3.5" aria-hidden="true" />
+                    {isCameraReady ? 'Camera enabled' : 'Allow camera'}
+                  </button>
+                  <label className="inline-flex cursor-pointer items-center rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                    {isOcrImporting ? 'Processing…' : 'Capture bill'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={isOcrImporting}
+                      onChange={(event) => {
+                        void importReceiptImage(event);
+                      }}
+                      className="sr-only"
+                      aria-label="Capture bill image for OCR"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+            {ocrFeedback.confirmation && (
+              <p
+                className="bg-leaf-50 text-leaf-700 mt-3 rounded-lg px-3 py-2 text-[10px] leading-4"
+                role="status"
+              >
+                {ocrFeedback.confirmation}
+              </p>
+            )}
+            {ocrFeedback.error && (
+              <p
+                className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[10px] leading-4 text-amber-900"
+                role="alert"
+              >
+                {ocrFeedback.error}
+              </p>
+            )}
+          </div>
+
           <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4">
             <div className="flex items-start gap-3">
               <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white text-red-600">
@@ -604,7 +824,50 @@ export function FinancialNotesPanel({
                       </p>
                     </div>
                   )}
+                  <div className="mt-3">
+                    <label
+                      htmlFor={`proposal-rereview-${proposal.id}`}
+                      className="text-[10px] font-semibold text-slate-600"
+                    >
+                      Re-review comment
+                    </label>
+                    <textarea
+                      id={`proposal-rereview-${proposal.id}`}
+                      value={reviewComments[proposal.id] ?? ''}
+                      rows={2}
+                      placeholder={
+                        proposal.reviewComment ??
+                        'Example: merchant is Zomato and this is a refund from yesterday.'
+                      }
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setReviewComments((current) => ({
+                          ...current,
+                          [proposal.id]: value,
+                        }));
+                        setReviewFeedback({ confirmation: null, error: null });
+                      }}
+                      className="mt-1 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-2 text-[10px] leading-4 placeholder:text-slate-400"
+                    />
+                    <p className="mt-1 text-[9px] text-slate-500">
+                      Iteration {proposal.reviewIteration}
+                    </p>
+                  </div>
                   <div className="mt-4 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isReviewing}
+                      onClick={() => {
+                        void rereviewProposal(proposal.id);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-[10px] font-semibold text-violet-700 hover:bg-violet-100 disabled:cursor-wait disabled:opacity-60"
+                      aria-label={`Request re-review for ${proposal.description}`}
+                    >
+                      <Sparkles className="size-3" aria-hidden="true" />
+                      {isReviewing && reviewing.action === 'rereview'
+                        ? 'Refreshing…'
+                        : 'Re-review'}
+                    </button>
                     <button
                       type="button"
                       disabled={isReviewing}

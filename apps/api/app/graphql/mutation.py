@@ -62,6 +62,7 @@ from app.graphql.types import (
     RecordRecurringPaymentResult,
     RecordRecurringPaymentSuccess,
     RecurringPaymentStatusValue,
+    RereviewFinancialProposalInput,
     ReviewFinancialProposalResult,
     ReviewFinancialProposalSuccess,
     ReviewReconciliationCaseResult,
@@ -274,6 +275,30 @@ class Mutation:
         try:
             proposal_id = _parse_uuid(id, "id")
             proposal = await info.context.proposals.approve(user_id, proposal_id)
+        except LedgerValidationError as exc:
+            return ValidationProblem(code=exc.code, message=exc.message, field=exc.field)
+        except LedgerNotFoundError as exc:
+            return NotFoundProblem(code=exc.code, message=exc.message, field=exc.field)
+        except LedgerConflictError as exc:
+            return ConflictProblem(code=exc.code, message=exc.message, field=exc.field)
+        except (AIError, IngestionError) as exc:
+            return _proposal_problem(exc)
+        return ReviewFinancialProposalSuccess(proposal=map_financial_event_proposal(proposal))
+
+    @strawberry.mutation
+    async def rereview_financial_proposal(
+        self,
+        info: Info[GraphQLContext, None],
+        input: RereviewFinancialProposalInput,
+    ) -> ReviewFinancialProposalResult:
+        user_id = require_user_id(info.context)
+        try:
+            proposal_id = _parse_uuid(input.id, "id")
+            proposal = await info.context.proposals.rereview(
+                user_id,
+                proposal_id,
+                comment=input.comment,
+            )
         except LedgerValidationError as exc:
             return ValidationProblem(code=exc.code, message=exc.message, field=exc.field)
         except LedgerNotFoundError as exc:

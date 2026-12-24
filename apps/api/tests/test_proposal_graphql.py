@@ -34,6 +34,8 @@ PROPOSAL_FIELDS = """
     confidence
     status
     reviewReasons
+    reviewComment
+    reviewIteration
     provider
     model
     promptVersion
@@ -67,6 +69,28 @@ REVIEW_PROPOSAL = (
     """
     mutation Review($id: ID!) {
       approveFinancialProposal(id: $id) {
+        __typename
+        ... on ReviewFinancialProposalSuccess {
+          proposal {
+    """
+    + PROPOSAL_FIELDS
+    + """
+          }
+        }
+        ... on ClientProblem {
+          code
+          message
+          field
+        }
+      }
+    }
+"""
+)
+
+REREVIEW_PROPOSAL = (
+    """
+    mutation Rereview($input: RereviewFinancialProposalInput!) {
+      rereviewFinancialProposal(input: $input) {
         __typename
         ... on ReviewFinancialProposalSuccess {
           proposal {
@@ -212,6 +236,84 @@ async def test_graphql_note_review_updates_queue_and_canonical_target(
     assert approved_proposal["canonicalTargetId"] is not None
     assert empty_queue.json()["data"]["financialEventProposals"] == []
     assert reviewed.json()["data"]["financialEventProposals"] == [approved_proposal]
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_graphql_rereview_refreshes_pending_proposal_with_comment(
+    isolated_database: Database,
+    database_api_app: FastAPI,
+) -> None:
+    await _seed_owner(isolated_database)
+    database_api_app.state.structured_provider = MockStructuredProvider(
+        [
+            {
+                "event_kind": "expense",
+                "amount": "450.0000",
+                "currency": "INR",
+                "description": "Airport cab",
+                "occurred_at": "2026-07-24T10:00:00+05:30",
+                "merchant_name": "Example Cabs",
+                "category_hint": "Travel",
+                "tags": ["cab"],
+                "confidence": "0.9000",
+            },
+            {
+                "event_kind": "refund",
+                "amount": "450.0000",
+                "currency": "INR",
+                "description": "Cab refund from Example Cabs",
+                "occurred_at": "2026-07-25T10:00:00+05:30",
+                "merchant_name": "Example Cabs",
+                "category_hint": "Travel",
+                "tags": ["refund", "cab"],
+                "confidence": "0.9400",
+            },
+        ]
+    )
+    transport = ASGITransport(app=database_api_app)
+    variables = {
+        "input": {
+            "note": "Paid ₹450 for airport cab",
+            "sourceTimestamp": datetime(2026, 7, 24, 4, 30, tzinfo=UTC).isoformat(),
+            "clientRequestId": str(REQUEST_ID),
+        }
+    }
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        submitted = await client.post(
+            "/graphql",
+            json={"query": SUBMIT_NOTE, "variables": variables},
+        )
+        proposal_id = submitted.json()["data"]["submitFinancialNote"]["proposal"]["id"]
+        rereviewed = await client.post(
+            "/graphql",
+            json={
+                "query": REREVIEW_PROPOSAL,
+                "variables": {
+                    "input": {
+                        "id": proposal_id,
+                        "comment": "This was refunded next day. Refresh suggestion.",
+                    }
+                },
+            },
+        )
+        pending = await client.post(
+            "/graphql",
+            json={"query": PROPOSAL_QUEUE, "variables": {"status": "NEEDS_REVIEW"}},
+        )
+
+    payload = rereviewed.json()
+    assert "errors" not in payload
+    result = payload["data"]["rereviewFinancialProposal"]
+    assert result["__typename"] == "ReviewFinancialProposalSuccess"
+    proposal = result["proposal"]
+    assert proposal["eventKind"] == "REFUND"
+    assert proposal["description"] == "Cab refund from Example Cabs"
+    assert proposal["reviewComment"] == "This was refunded next day. Refresh suggestion."
+    assert proposal["reviewIteration"] == 2
+    assert proposal["status"] == "NEEDS_REVIEW"
+    assert pending.json()["data"]["financialEventProposals"] == [proposal]
 
 
 @pytest.mark.database

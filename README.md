@@ -28,7 +28,9 @@ contains:
 - month-over-month contribution analysis and grounded deterministic signals for
   trends, large transactions, concentration, recurring patterns, and overdue debt;
 - a dashboard AI inbox with informal-note input, Keep JSON import, tags, category
-  suggestions, review reasons, and canonical-ledger refresh;
+  suggestions, review reasons, camera-assisted OCR bill capture, and
+  canonical-ledger refresh;
+- reviewer comments with proposal re-review refresh before final approval/rejection;
 - a dashboard duplicate-review inbox with scores, reason codes, merge,
   keep-separate, and undo actions;
 - an owner-scoped Strawberry GraphQL API;
@@ -308,7 +310,8 @@ The current API includes:
   settlements, recurring status transitions, and recording occurrences;
 - pending financial-event proposals;
 - manual financial-note and Google Keep note extraction; and
-- locked proposal approval/rejection with typed client-safe errors;
+- locked proposal approval/rejection plus comment-driven re-review refresh with
+  typed client-safe errors;
 - reconciliation cases with score, reasons, source/candidate comparison, and action
   history; and
 - deterministic month comparison, category contributions, and grounded insight

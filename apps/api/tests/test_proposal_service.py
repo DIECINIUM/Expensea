@@ -12,7 +12,12 @@ from app.ai.extraction import FinancialNoteExtractor
 from app.ai.mock import MockStructuredProvider
 from app.ai.proposal_service import FinancialProposalService
 from app.db.session import Database
-from app.domain.enums import ProposalStatus, RawEventState, TransactionSource
+from app.domain.enums import (
+    NormalizedEventKind,
+    ProposalStatus,
+    RawEventState,
+    TransactionSource,
+)
 from app.models import (
     Evidence,
     FinancialEventProposal,
@@ -278,3 +283,63 @@ async def test_rejection_and_provider_failure_never_create_canonical_records(
             )
         )
     assert processing is not None
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_rereview_refreshes_pending_proposal_and_keeps_same_identity(
+    isolated_database: Database,
+) -> None:
+    await _seed_owner(isolated_database)
+    service, _ = _service(
+        isolated_database,
+        [
+            {
+                "event_kind": "expense",
+                "amount": "450.0000",
+                "currency": "INR",
+                "description": "Airport cab",
+                "occurred_at": "2026-07-24T10:00:00+05:30",
+                "merchant_name": "Example Cabs",
+                "category_hint": "Travel",
+                "tags": ["cab"],
+                "confidence": "0.9000",
+            },
+            {
+                "event_kind": "refund",
+                "amount": "450.0000",
+                "currency": "INR",
+                "description": "Cab refund from Example Cabs",
+                "occurred_at": "2026-07-25T10:00:00+05:30",
+                "merchant_name": "Example Cabs",
+                "category_hint": "Travel",
+                "tags": ["refund", "cab"],
+                "confidence": "0.9400",
+            },
+        ],
+    )
+    proposal = await service.submit_manual_note(
+        OWNER_ID,
+        note="Paid ₹450 for airport cab",
+        source_timestamp=SOURCE_TIMESTAMP,
+        client_request_id=REQUEST_ID,
+    )
+
+    refreshed = await service.rereview(
+        OWNER_ID,
+        proposal.id,
+        comment="This was refunded next day. Refresh suggestion.",
+    )
+
+    assert refreshed.id == proposal.id
+    assert refreshed.event_kind is NormalizedEventKind.REFUND
+    assert refreshed.description == "Cab refund from Example Cabs"
+    assert refreshed.tags == ("refund", "cab")
+    assert refreshed.review_comment == "This was refunded next day. Refresh suggestion."
+    assert refreshed.review_iteration == 2
+    assert refreshed.status is ProposalStatus.NEEDS_REVIEW
+    async with isolated_database.session_factory()() as session:
+        stored = await session.get(FinancialEventProposal, proposal.id)
+    assert stored is not None
+    assert stored.review_iteration == 2
+    assert stored.review_comment == "This was refunded next day. Refresh suggestion."
