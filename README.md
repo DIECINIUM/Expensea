@@ -100,6 +100,52 @@ to `false` before the first startup for an empty ledger. The seed is idempotent:
 the configured development profile already exists, it leaves every row unchanged.
 It refuses to run outside the development environment.
 
+### Complete local first-run walkthrough (Gmail → review queue → ledger)
+
+1. Copy `.env` and set your Gmail/OAuth values:
+
+   ```bash
+   make env
+   ```
+
+   Update `.env` with:
+
+   - `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` from your Google OAuth app;
+   - `GMAIL_REDIRECT_URI` that exactly matches the Google Console callback;
+   - `TOKEN_ENCRYPTION_ACTIVE_KEY_ID` and `TOKEN_ENCRYPTION_KEYS` for encrypted
+     local grant storage.
+
+   Generate one local Fernet key with Docker (no host Python required):
+
+   ```bash
+   docker compose run --rm migrate python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+   Example `.env` values:
+
+   ```dotenv
+   GMAIL_REDIRECT_URI=http://localhost:8000/connections/gmail/callback
+   TOKEN_ENCRYPTION_ACTIVE_KEY_ID=local-key
+   TOKEN_ENCRYPTION_KEYS='{"local-key":"paste-generated-key-here"}'
+   ```
+
+2. Configure AI provider (`AI_PROVIDER=gemini` or `AI_PROVIDER=ollama`) in `.env`.
+   AI extraction must be enabled for Gmail/Keep/OCR/bank-statement proposal parsing.
+3. Start the stack:
+
+   ```bash
+   make dev
+   ```
+
+4. Open <http://localhost:5173>, then go to **AI inbox → Gmail connection** and click
+   **Connect Gmail**.
+5. After connect succeeds, click **Sync one page**. Matching payment/receipt emails are
+   queued as review proposals.
+6. Review a proposal and click **Approve** to post it to the ledger. If the model
+   misses occurrence time, approval now falls back to the source event timestamp.
+7. Optional: use **Take a bill photo (OCR)** or **Bank statement upload** in the AI
+   inbox, then approve/reject proposals the same way.
+
 ## Configure AI extraction
 
 The repository-safe default is `AI_PROVIDER=disabled`, so every clone can run the
@@ -124,7 +170,7 @@ To run extraction with Gemini instead, set:
 ```dotenv
 AI_PROVIDER=gemini
 AI_BASE_URL=https://generativelanguage.googleapis.com
-AI_MODEL=gemini-2.0-flash
+AI_MODEL=gemini-flash-lite-latest
 AI_API_KEY=your_private_gemini_key
 AI_REQUEST_TIMEOUT_SECONDS=120
 AI_MAX_ATTEMPTS=2
@@ -165,6 +211,24 @@ credentials, exact callback URLs, and an encryption keyring. The
 local-first Phase 8 flow implements state/PKCE,
 encrypted grants, refresh, and revocation; live Google consent is not verified
 by synthetic tests.
+
+### Gmail + Gemini troubleshooting (local)
+
+- `redirect_uri_mismatch`: ensure `GMAIL_REDIRECT_URI` exactly matches the OAuth
+  callback registered in Google Cloud, including host and port.
+- `OAUTH_STATE_INVALID`: complete connect and callback in the same browser session.
+  Avoid mixing `localhost` and `127.0.0.1`, and avoid replaying stale callback URLs.
+- `AI_PROVIDER_REJECTED` or `AI_OUTPUT_SCHEMA_INVALID`: verify `AI_API_KEY`,
+  choose an available model (for example `gemini-flash-lite-latest`), and restart
+  after `.env` changes with:
+
+  ```bash
+  make stop
+  make dev
+  ```
+
+- `GMAIL_OPERATION_TIMEOUT`: reduce `GMAIL_SYNC_MAX_RESULTS` (for example `10`),
+  keep `GMAIL_OPERATION_TIMEOUT_SECONDS` at or below `150`, and retry sync.
 
 ## Configure reconciliation
 

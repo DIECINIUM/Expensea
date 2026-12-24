@@ -195,6 +195,47 @@ async def test_approving_expense_creates_one_transaction_and_evidence(
 
 @pytest.mark.database
 @pytest.mark.asyncio
+async def test_approval_uses_source_timestamp_when_model_occurrence_time_is_missing(
+    isolated_database: Database,
+) -> None:
+    await _seed_owner(isolated_database)
+    service, _ = _service(
+        isolated_database,
+        [
+            {
+                "event_kind": "expense",
+                "amount": "979.0000",
+                "currency": "INR",
+                "description": "Prepaid recharge bill payment",
+                "merchant_name": "Amazon Pay India",
+                "category_hint": "Mobile",
+                "tags": ["gmail", "payment", "debit"],
+                "confidence": "0.9000",
+            }
+        ],
+    )
+    proposal = await service.submit_manual_note(
+        OWNER_ID,
+        note="Paid INR 979 for mobile recharge",
+        source_timestamp=SOURCE_TIMESTAMP,
+        client_request_id=REQUEST_ID,
+    )
+    assert proposal.occurred_at is None
+
+    approved = await service.approve(OWNER_ID, proposal.id)
+
+    assert approved.status is ProposalStatus.APPROVED
+    async with isolated_database.session_factory()() as session:
+        stored_proposal = await session.get(FinancialEventProposal, proposal.id)
+        transaction = await session.get(LedgerTransaction, approved.canonical_target_id)
+    assert stored_proposal is not None
+    assert stored_proposal.occurred_at == SOURCE_TIMESTAMP
+    assert transaction is not None
+    assert transaction.transaction_date == SOURCE_TIMESTAMP
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
 async def test_receivable_approval_creates_person_and_obligation_with_provenance(
     isolated_database: Database,
 ) -> None:

@@ -363,6 +363,13 @@ class FinancialProposalService:
             proposals = ProposalRepository(session)
             proposal = self._require_pending(await proposals.lock(user_id, proposal_id))
             source = await proposals.source_for_proposal(user_id, proposal)
+            raw_context = await proposals.raw_extraction_context(user_id, proposal.raw_event_id)
+            if (
+                proposal.occurred_at is None
+                and raw_context is not None
+                and raw_context.occurred_at is not None
+            ):
+                proposal.occurred_at = raw_context.occurred_at
             processing = await IngestionRepository(session).get_processing(
                 user_id,
                 proposal.raw_event_id,
