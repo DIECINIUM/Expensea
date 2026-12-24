@@ -158,9 +158,9 @@ For bank statements:
 
 The import ignores attachments and trashed/empty notes and accepts at most 64 KiB per
 note. The Gmail adapter uses the official read-only API path, keeps only likely
-receipt/payment messages, drops broadcast-style newsletters without transaction
-signals, and adds parsed tag/payment-reference hints before AI extraction into the
-review queue. Account connection requires privately configured Google client
+receipt/payment/debit-credit alert messages, drops broadcast-style newsletters
+without transaction signals, and adds parsed tag/payment-reference hints before
+AI extraction into the review queue. Account connection requires privately configured Google client
 credentials, exact callback URLs, and an encryption keyring. The
 local-first Phase 8 flow implements state/PKCE,
 encrypted grants, refresh, and revocation; live Google consent is not verified

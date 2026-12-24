@@ -37,8 +37,9 @@ GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_API_BASE_URL = "https://gmail.googleapis.com"
 DEFAULT_FINANCIAL_QUERY = (
     "newer_than:2y "
-    "{subject:(receipt invoice payment paid purchase order subscription renewal) "
-    "from:(payments-noreply@google.com googleplay-noreply@google.com)}"
+    "(receipt OR invoice OR payment OR paid OR purchase OR order OR subscription OR "
+    "renewal OR debit OR debited OR credit OR credited OR refund OR transaction OR "
+    "upi OR statement OR spent OR received)"
 )
 MAX_GMAIL_RESULTS = 50
 MAX_BODY_CHARS = 6_000
@@ -49,6 +50,7 @@ _FINANCIAL_KEYWORDS = frozenset(
     {
         "amount",
         "credit",
+        "credited",
         "debited",
         "debit",
         "bill",
@@ -60,16 +62,23 @@ _FINANCIAL_KEYWORDS = frozenset(
         "payout",
         "purchase",
         "receipt",
+        "received",
         "refund",
         "renewal",
+        "spent",
+        "statement",
         "subscription",
         "transaction",
+        "upi",
+        "withdrawal",
+        "withdrawn",
     }
 )
 _TRANSACTIONAL_KEYWORDS = frozenset(
     {
         "charged",
         "credit",
+        "credited",
         "debited",
         "debit",
         "invoice",
@@ -77,8 +86,13 @@ _TRANSACTIONAL_KEYWORDS = frozenset(
         "paid",
         "payment",
         "receipt",
+        "received",
         "refund",
+        "spent",
         "transaction",
+        "upi",
+        "withdrawal",
+        "withdrawn",
     }
 )
 _RECURRING_KEYWORDS = frozenset(
@@ -116,8 +130,12 @@ _SENDER_FINANCIAL_HINTS = frozenset(
         "wallet",
     }
 )
-_DEBIT_KEYWORDS = frozenset({"paid", "charged", "debit", "debited", "purchase"})
-_CREDIT_KEYWORDS = frozenset({"credit", "credited", "refund", "reversed", "received"})
+_DEBIT_KEYWORDS = frozenset(
+    {"paid", "charged", "debit", "debited", "purchase", "spent", "withdrawal", "withdrawn"}
+)
+_CREDIT_KEYWORDS = frozenset(
+    {"credit", "credited", "refund", "reversed", "received"}
+)
 _AMOUNT_PATTERN = re.compile(
     r"(?:(?:inr|usd|eur|gbp|rs\.?|₹|\$|€|£)\s*\d[\d,]*(?:\.\d{1,2})?"
     r"|\d[\d,]*(?:\.\d{1,2})?\s*(?:inr|usd|eur|gbp))",

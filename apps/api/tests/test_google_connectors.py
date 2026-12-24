@@ -185,6 +185,44 @@ async def test_gmail_extracts_payment_identifiers_and_direction_tags() -> None:
 
 
 @pytest.mark.asyncio
+async def test_gmail_keeps_spending_alert_messages() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(
+                200,
+                json={"messages": [{"id": "spent-1", "threadId": "thread-spent"}]},
+            )
+        if request.url.path.endswith("/spent-1"):
+            return httpx.Response(
+                200,
+                json=_gmail_message(
+                    message_id="spent-1",
+                    subject="Card usage alert",
+                    sender="Wallet Alerts <alerts@wallet-example.test>",
+                    snippet="INR 799 spent at Grocery Hub",
+                    body="<p>Your card was used for INR 799 today.</p>",
+                ),
+            )
+        raise AssertionError(f"Unexpected path: {request.url.path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        connector = GmailReceiptConnector(
+            access_token="fixture-value",
+            client=client,
+            api_base_url="https://gmail.example.test",
+            max_results=10,
+        )
+        batch = await connector.fetch({})
+
+    assert len(batch.events) == 1
+    envelope = batch.events[0]
+    assert set(envelope.payload["tags"]) >= {"gmail", "payment", "debit"}
+
+    normalized = connector.normalize(envelope)
+    assert set(normalized.tags) >= {"gmail", "payment", "debit"}
+
+
+@pytest.mark.asyncio
 async def test_gmail_health_reports_invalid_authorization_without_credential_echo() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         del request
