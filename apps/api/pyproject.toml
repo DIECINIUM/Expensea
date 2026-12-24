@@ -14,6 +14,9 @@ dependencies = [
   "opentelemetry-api>=1.30,<2",
   "opentelemetry-sdk>=1.30,<2",
   "opentelemetry-exporter-otlp-proto-http>=1.30,<2",
+  "openpyxl>=3.1,<4",
+  "msoffcrypto-tool>=5.4,<6",
+  "pypdf>=6.3,<7",
   "prometheus-client>=0.21,<1",
   "PyJWT[crypto]>=2.10,<3",
   "cryptography>=50,<51",
@@ -73,5 +76,5 @@ strict = true
 warn_unreachable = true
 
 [[tool.mypy.overrides]]
-module = ["alembic.*"]
+module = ["alembic.*", "msoffcrypto.*", "openpyxl.*", "pypdf.*"]
 ignore_missing_imports = true

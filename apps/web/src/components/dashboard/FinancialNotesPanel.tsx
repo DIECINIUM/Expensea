@@ -14,12 +14,15 @@ import { useMutation } from '@apollo/client/react';
 import { Card } from './Card';
 import {
   APPROVE_FINANCIAL_PROPOSAL_MUTATION,
+  IMPORT_BANK_STATEMENT_MUTATION,
   IMPORT_GOOGLE_KEEP_NOTE_MUTATION,
   REJECT_FINANCIAL_PROPOSAL_MUTATION,
   REREVIEW_FINANCIAL_PROPOSAL_MUTATION,
   SUBMIT_FINANCIAL_NOTE_MUTATION,
   type ApproveFinancialProposalMutationData,
   type FinancialEventProposalData,
+  type ImportBankStatementMutationData,
+  type ImportBankStatementMutationVariables,
   type ImportGoogleKeepNoteMutationData,
   type ImportGoogleKeepNoteMutationVariables,
   type RejectFinancialProposalMutationData,
@@ -35,6 +38,7 @@ import { mutationProblem, readableEnum } from '../../lib/management-values';
 
 const KEEP_DOCUMENT_LIMIT_BYTES = 65_536;
 const OCR_LABELS = ['OCR', 'Bill'];
+const BANK_STATEMENT_LIMIT_BYTES = 2_097_152;
 
 interface Feedback {
   readonly confirmation: string | null;
@@ -87,6 +91,16 @@ function parseLabels(value: string): string[] {
     .slice(0, 11);
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    const chunk = bytes.subarray(index, index + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return globalThis.btoa(binary);
+}
+
 function reviewedMessage(
   action: 'approve' | 'reject' | 'rereview',
   status?: FinancialEventProposalData['status'],
@@ -117,6 +131,7 @@ export function FinancialNotesPanel({
     error: null,
   });
   const [ocrFeedback, setOcrFeedback] = useState<Feedback>({
+  const [bankFeedback, setBankFeedback] = useState<Feedback>({
     confirmation: null,
     error: null,
   });
@@ -128,6 +143,8 @@ export function FinancialNotesPanel({
   const [isOcrImporting, setIsOcrImporting] = useState(false);
   const [isCameraReady, setIsCameraReady] = useState(false);
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
+  const [isBankImporting, setIsBankImporting] = useState(false);
+  const [bankPassword, setBankPassword] = useState('');
   const [reviewing, setReviewing] = useState<{
     readonly id: string;
     readonly action: 'approve' | 'reject' | 'rereview';
@@ -140,6 +157,10 @@ export function FinancialNotesPanel({
     ImportGoogleKeepNoteMutationData,
     ImportGoogleKeepNoteMutationVariables
   >(IMPORT_GOOGLE_KEEP_NOTE_MUTATION);
+  const [importBankStatement] = useMutation<
+    ImportBankStatementMutationData,
+    ImportBankStatementMutationVariables
+  >(IMPORT_BANK_STATEMENT_MUTATION);
   const [approveProposal] = useMutation<
     ApproveFinancialProposalMutationData,
     ReviewFinancialProposalMutationVariables
@@ -375,6 +396,66 @@ export function FinancialNotesPanel({
     }
   };
 
+  const importBankStatementDocument = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    setBankFeedback({ confirmation: null, error: null });
+    if (file.size > BANK_STATEMENT_LIMIT_BYTES) {
+      setBankFeedback({
+        confirmation: null,
+        error: 'Choose a PDF or XLSX bank statement no larger than 2 MiB.',
+      });
+      input.value = '';
+      return;
+    }
+
+    setIsBankImporting(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const response = await importBankStatement({
+        variables: {
+          input: {
+            filename: file.name,
+            contentBase64: bytesToBase64(bytes),
+            password: bankPassword.trim() || null,
+          },
+        },
+      });
+      const result = response.data?.importBankStatement;
+      const problem = mutationProblem(result);
+      if (problem) {
+        setBankFeedback({ confirmation: null, error: problem });
+        return;
+      }
+      if (result?.__typename !== 'ImportBankStatementSuccess') {
+        setBankFeedback({
+          confirmation: null,
+          error: 'The API did not confirm the bank statement import.',
+        });
+        return;
+      }
+      await refreshAfterMutation(
+        'Bank statement imported into the review queue.',
+        setBankFeedback,
+      );
+    } catch {
+      setBankFeedback({
+        confirmation: null,
+        error:
+          'The bank statement could not be uploaded. Check file type and try again.',
+      });
+    } finally {
+      setIsBankImporting(false);
+      input.value = '';
+    }
+  };
+
   const rereviewProposal = async (proposalId: string) => {
     const comment = reviewComments[proposalId]?.trim() ?? '';
     setReviewFeedback({ confirmation: null, error: null });
@@ -410,10 +491,7 @@ export function FinancialNotesPanel({
         return;
       }
       setReviewComments((current) => ({ ...current, [proposalId]: '' }));
-      await refreshAfterMutation(
-        reviewedMessage('rereview'),
-        setReviewFeedback,
-      );
+      await refreshAfterMutation(reviewedMessage('rereview'), setReviewFeedback);
     } catch {
       setReviewFeedback({
         confirmation: null,
@@ -684,6 +762,70 @@ export function FinancialNotesPanel({
                 role="alert"
               >
                 {ocrFeedback.error}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 p-4">
+            <div className="flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700">
+                <FileJson className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-slate-800">
+                  Bank statement upload
+                </h3>
+                <p className="mt-1 text-[11px] leading-4 text-slate-600">
+                  Upload one PDF or XLSX statement, optionally with its
+                  password. Extracted entries go to the same review queue.
+                </p>
+                <label
+                  htmlFor="bank-statement-password"
+                  className="mt-3 block text-[11px] font-semibold text-slate-700"
+                >
+                  Password{' '}
+                  <span className="font-normal text-slate-500">(optional)</span>
+                </label>
+                <input
+                  id="bank-statement-password"
+                  type="password"
+                  value={bankPassword}
+                  onChange={(event) => {
+                    setBankPassword(event.target.value);
+                    setBankFeedback({ confirmation: null, error: null });
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs placeholder:text-slate-400"
+                  placeholder="Enter statement password if required"
+                />
+                <label className="mt-3 inline-flex cursor-pointer items-center rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                  {isBankImporting ? 'Uploading…' : 'Choose PDF/XLSX'}
+                  <input
+                    type="file"
+                    accept=".pdf,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    disabled={isBankImporting}
+                    onChange={(event) => {
+                      void importBankStatementDocument(event);
+                    }}
+                    className="sr-only"
+                    aria-label="Choose bank statement file"
+                  />
+                </label>
+              </div>
+            </div>
+            {bankFeedback.confirmation && (
+              <p
+                className="bg-leaf-50 text-leaf-700 mt-3 rounded-lg px-3 py-2 text-[10px] leading-4"
+                role="status"
+              >
+                {bankFeedback.confirmation}
+              </p>
+            )}
+            {bankFeedback.error && (
+              <p
+                className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[10px] leading-4 text-amber-900"
+                role="alert"
+              >
+                {bankFeedback.error}
               </p>
             )}
           </div>

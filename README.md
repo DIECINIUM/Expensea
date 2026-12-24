@@ -15,8 +15,8 @@ contains:
 - people, receivables, payables, partial settlements, and outstanding balances;
 - manually managed recurring payments and recorded occurrences;
 - immutable raw events, normalized events, evidence, and replay-safe ingestion;
-- manual-note, mock-receipt, bounded CSV, Gmail receipt, and Google Keep Takeout
-  connector adapters;
+- manual-note, mock-receipt, bounded CSV, Gmail receipt, Google Keep Takeout,
+  and bank-statement upload connector adapters;
 - schema-constrained natural-language extraction through a provider-neutral AI
   boundary;
 - persisted proposals with model/prompt metadata and explicit approve/reject
@@ -119,6 +119,18 @@ Use only the origin in `AI_BASE_URL`; the API appends `/api/chat`. If Ollama run
 directly on the same Mac while SpendGraph runs in Docker, use
 `http://host.docker.internal:11434` rather than container-local `127.0.0.1`.
 
+To run extraction with Gemini instead, set:
+
+```dotenv
+AI_PROVIDER=gemini
+AI_BASE_URL=https://generativelanguage.googleapis.com
+AI_MODEL=gemini-2.0-flash
+AI_API_KEY=your_private_gemini_key
+AI_REQUEST_TIMEOUT_SECONDS=120
+AI_MAX_ATTEMPTS=2
+AI_RETRY_BACKOFF_SECONDS=0.25
+```
+
 Never commit a private host, access token, or `.env`. AI configuration is
 server-only and is never exposed through a `VITE_*` browser variable.
 
@@ -128,12 +140,21 @@ configuration; invalid output and client-side provider rejection fail immediatel
 After restarting `make dev`, use **AI inbox → Extract a quick note**. The dashboard
 will display the proposed kind, exact amount/currency, merchant or counterparty,
 category suggestion, tags, confidence, and deterministic review reasons.
+The same structured model analysis powers Gmail receipts, Keep notes, OCR notes,
+and bank-statement uploads before they enter the review queue.
 
 For Google Keep:
 
 1. export notes with Google Takeout;
 2. choose an individual note `.json` file in the AI inbox; and
 3. approve or reject the extracted proposal.
+
+For bank statements:
+
+1. open AI inbox → Bank statement upload;
+2. choose one PDF or XLSX statement (up to 2 MiB);
+3. provide a password when the statement is encrypted; and
+4. review the generated proposal before any ledger approval.
 
 The import ignores attachments and trashed/empty notes and accepts at most 64 KiB per
 note. The Gmail adapter uses the official read-only API path and filters likely
@@ -309,7 +330,7 @@ The current API includes:
 - typed mutations for manual transactions, categories, people, obligations,
   settlements, recurring status transitions, and recording occurrences;
 - pending financial-event proposals;
-- manual financial-note and Google Keep note extraction; and
+- manual financial-note, Google Keep note, and bank-statement extraction; and
 - locked proposal approval/rejection plus comment-driven re-review refresh with
   typed client-safe errors;
 - reconciliation cases with score, reasons, source/candidate comparison, and action

@@ -1,4 +1,4 @@
-"""Contract tests for the Ollama-compatible structured chat adapter."""
+"""Contract tests for structured chat provider adapters."""
 
 import json
 
@@ -7,6 +7,7 @@ import pytest
 
 from app.ai.contracts import StructuredCompletionRequest
 from app.ai.errors import AIProviderError
+from app.ai.gemini import GeminiGenerateContentProvider
 from app.ai.ollama import OllamaChatProvider
 
 
@@ -238,6 +239,118 @@ async def test_ollama_adapter_classifies_retryable_http_failures(
             base_url="http://ollama.example.test",
             model="gemma4:e4b",
             timeout_seconds=1,
+            client=client,
+        )
+        with pytest.raises(AIProviderError) as exc_info:
+            await provider.complete(_request())
+
+    assert exc_info.value.code == expected_code
+
+
+@pytest.mark.asyncio
+async def test_gemini_adapter_sends_api_key_and_parses_structured_response() -> None:
+    captured_body: dict[str, object] = {}
+    captured_headers: dict[str, str] = {}
+    captured_path: str = ""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured_path
+        captured_path = request.url.path
+        captured_headers.update(request.headers)
+        captured_body.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": '{"event_kind":"expense"}'}],
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 17,
+                    "candidatesTokenCount": 5,
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GeminiGenerateContentProvider(
+            base_url="https://generativelanguage.googleapis.com",
+            model="gemini-2.0-flash",
+            api_key="test-key",
+            timeout_seconds=10,
+            client=client,
+        )
+        completion = await provider.complete(_request())
+
+    assert captured_path == "/v1beta/models/gemini-2.0-flash:generateContent"
+    assert captured_headers["x-goog-api-key"] == "test-key"
+    generation_config = captured_body["generationConfig"]
+    assert isinstance(generation_config, dict)
+    assert generation_config["responseMimeType"] == "application/json"
+    response_schema = generation_config["responseSchema"]
+    assert isinstance(response_schema, dict)
+    assert response_schema["type"] == "OBJECT"
+    assert completion.data == {"event_kind": "expense"}
+    assert completion.telemetry.provider == "gemini"
+    assert completion.telemetry.model == "gemini-2.0-flash"
+    assert completion.telemetry.input_tokens == 17
+    assert completion.telemetry.output_tokens == 5
+
+
+@pytest.mark.asyncio
+async def test_gemini_adapter_maps_prompt_block_to_rejected_error() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200,
+            json={
+                "promptFeedback": {
+                    "blockReason": "SAFETY",
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GeminiGenerateContentProvider(
+            base_url="https://generativelanguage.googleapis.com",
+            model="gemini-2.0-flash",
+            api_key="test-key",
+            timeout_seconds=10,
+            client=client,
+        )
+        with pytest.raises(AIProviderError) as exc_info:
+            await provider.complete(_request())
+
+    assert exc_info.value.code == "AI_PROVIDER_REJECTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected_code"),
+    [
+        (429, "AI_PROVIDER_RATE_LIMITED"),
+        (503, "AI_PROVIDER_UNAVAILABLE"),
+        (400, "AI_PROVIDER_REJECTED"),
+    ],
+)
+async def test_gemini_adapter_classifies_retryable_http_failures(
+    status_code: int,
+    expected_code: str,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(status_code, json={"error": {"message": "synthetic"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GeminiGenerateContentProvider(
+            base_url="https://generativelanguage.googleapis.com",
+            model="gemini-2.0-flash",
+            api_key="test-key",
+            timeout_seconds=10,
             client=client,
         )
         with pytest.raises(AIProviderError) as exc_info:

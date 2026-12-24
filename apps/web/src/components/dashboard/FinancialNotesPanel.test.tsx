@@ -7,6 +7,7 @@ import { FinancialNotesPanel } from './FinancialNotesPanel';
 import {
   APPROVE_FINANCIAL_PROPOSAL_MUTATION,
   REREVIEW_FINANCIAL_PROPOSAL_MUTATION,
+  IMPORT_BANK_STATEMENT_MUTATION,
   SUBMIT_FINANCIAL_NOTE_MUTATION,
   type FinancialEventProposalData,
 } from '../../graphql/financial-proposals';
@@ -229,6 +230,59 @@ describe('FinancialNotesPanel', () => {
     );
 
     expect(await screen.findByText(/proposal refreshed with your comment/i)).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it('uploads a bank statement and queues a proposal', async () => {
+    const user = userEvent.setup();
+    const onChanged = vi.fn().mockResolvedValue(undefined);
+    const proposal = extractedProposal();
+
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: {
+              query: IMPORT_BANK_STATEMENT_MUTATION,
+              variables: (variables: Record<string, unknown>) => {
+                const input = variables.input as
+                  | Record<string, unknown>
+                  | undefined;
+                return (
+                  input?.filename === 'statement.pdf' &&
+                  input?.password === 'secret123' &&
+                  typeof input?.contentBase64 === 'string' &&
+                  input.contentBase64.length > 0
+                );
+              },
+            },
+            result: {
+              data: {
+                importBankStatement: {
+                  __typename: 'ImportBankStatementSuccess',
+                  proposal,
+                },
+              },
+            },
+          },
+        ]}
+      >
+        <FinancialNotesPanel proposals={[]} onChanged={onChanged} />
+      </MockedProvider>,
+    );
+
+    await user.type(screen.getByLabelText(/password/i), 'secret123');
+    const statement = new File(['mock-pdf-content'], 'statement.pdf', {
+      type: 'application/pdf',
+    });
+    await user.upload(
+      screen.getByLabelText(/choose bank statement file/i),
+      statement,
+    );
+
+    expect(
+      await screen.findByText(/bank statement imported into the review queue/i),
+    ).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledOnce();
   });
 });

@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,8 +28,13 @@ from app.ai.proposal_repository import (
 )
 from app.categorization.policy import CLASSIFIER_VERSION
 from app.categorization.repository import CategorizationRepository
+from app.connectors.bank_statement import (
+    bank_statement_identity,
+    extract_bank_statement_text,
+)
 from app.connectors.google_keep_takeout import GoogleKeepTakeoutConnector
 from app.connectors.manual_note import (
+    MAX_MANUAL_NOTE_CHARS,
     ManualNoteConnector,
     create_manual_note_envelope,
 )
@@ -143,6 +148,41 @@ class FinancialProposalService:
             connector,
             batch.events[0],
             connection_key="takeout",
+        )
+        return await self.extract_raw_event(user_id, ingested.raw_event_id)
+
+    async def submit_bank_statement_document(
+        self,
+        user_id: UUID,
+        *,
+        filename: str,
+        content: bytes,
+        password: str | None,
+    ) -> FinancialEventProposalView:
+        """Import one PDF/XLSX bank statement as a review-first extraction note."""
+        extraction_text = extract_bank_statement_text(
+            filename,
+            content,
+            password=password,
+        )
+        statement_hash = bank_statement_identity(filename, content)
+        statement_note = (
+            f"Bank statement upload: {filename}\nExtracted statement text:\n{extraction_text}"
+        )
+        envelope = create_manual_note_envelope(
+            statement_note[:MAX_MANUAL_NOTE_CHARS],
+            source_timestamp=self._now(),
+            note_id=uuid5(
+                NAMESPACE_URL,
+                f"bank-statement:{statement_hash}",
+            ),
+            labels=("Bank Statement", "Upload"),
+        )
+        ingested = await self._ingestion.ingest_envelope(
+            user_id,
+            ManualNoteConnector(),
+            envelope,
+            connection_key="bank-statement-upload",
         )
         return await self.extract_raw_event(user_id, ingested.raw_event_id)
 

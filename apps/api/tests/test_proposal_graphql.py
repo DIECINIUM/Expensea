@@ -1,5 +1,7 @@
 """GraphQL integration coverage for note submission and proposal review."""
 
+import base64
+import io
 import json
 from datetime import UTC, datetime
 from uuid import UUID
@@ -7,6 +9,7 @@ from uuid import UUID
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from openpyxl import Workbook
 
 from app.ai.mock import MockStructuredProvider
 from app.core.config import DEFAULT_DEV_USER_ID
@@ -143,6 +146,40 @@ IMPORT_KEEP_NOTE = (
     }
 """
 )
+
+IMPORT_BANK_STATEMENT = (
+    """
+    mutation ImportStatement($input: ImportBankStatementInput!) {
+      importBankStatement(input: $input) {
+        __typename
+        ... on ImportBankStatementSuccess {
+          proposal {
+    """
+    + PROPOSAL_FIELDS
+    + """
+          }
+        }
+        ... on ClientProblem {
+          code
+          message
+          field
+        }
+      }
+    }
+"""
+)
+
+
+def _xlsx_document_base64() -> str:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Statement"
+    sheet.append(["Date", "Description", "Debit", "Credit"])
+    sheet.append(["2026-07-24", "UPI grocery payment", 450, None])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    return base64.b64encode(stream.getvalue()).decode("ascii")
 
 
 async def _seed_owner(database: Database) -> None:
@@ -314,6 +351,55 @@ async def test_graphql_rereview_refreshes_pending_proposal_with_comment(
     assert proposal["reviewIteration"] == 2
     assert proposal["status"] == "NEEDS_REVIEW"
     assert pending.json()["data"]["financialEventProposals"] == [proposal]
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_graphql_bank_statement_import_queues_proposal(
+    isolated_database: Database,
+    database_api_app: FastAPI,
+) -> None:
+    await _seed_owner(isolated_database)
+    database_api_app.state.structured_provider = MockStructuredProvider(
+        [
+            {
+                "event_kind": "expense",
+                "amount": "450.0000",
+                "currency": "INR",
+                "description": "UPI grocery payment",
+                "occurred_at": "2026-07-24T10:00:00+05:30",
+                "merchant_name": "Example Store",
+                "category_hint": "Groceries",
+                "tags": ["bank-statement", "grocery"],
+                "confidence": "0.9200",
+            }
+        ]
+    )
+    transport = ASGITransport(app=database_api_app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/graphql",
+            json={
+                "query": IMPORT_BANK_STATEMENT,
+                "variables": {
+                    "input": {
+                        "filename": "statement.xlsx",
+                        "contentBase64": _xlsx_document_base64(),
+                        "password": None,
+                    }
+                },
+            },
+        )
+
+    payload = response.json()
+    assert "errors" not in payload
+    result = payload["data"]["importBankStatement"]
+    assert result["__typename"] == "ImportBankStatementSuccess"
+    assert result["proposal"]["source"] == "MANUAL_NOTE"
+    assert result["proposal"]["eventKind"] == "EXPENSE"
+    assert result["proposal"]["status"] == "NEEDS_REVIEW"
+    assert result["proposal"]["description"] == "UPI grocery payment"
 
 
 @pytest.mark.database

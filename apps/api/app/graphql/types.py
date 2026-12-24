@@ -511,6 +511,13 @@ class RereviewFinancialProposalInput:
     comment: str
 
 
+@strawberry.input
+class ImportBankStatementInput:
+    filename: str
+    content_base64: str
+    password: str | None = None
+
+
 @strawberry.type
 class CreateTransactionSuccess:
     transaction: TransactionType
@@ -587,6 +594,11 @@ class SubmitFinancialNoteSuccess:
 class ImportGoogleKeepNoteSuccess:
     proposal: FinancialEventProposalType | None
     ignored: bool
+
+
+@strawberry.type
+class ImportBankStatementSuccess:
+    proposal: FinancialEventProposalType
 
 
 @strawberry.type
@@ -694,6 +706,11 @@ SubmitFinancialNoteResult = Annotated[
 ImportGoogleKeepNoteResult = Annotated[
     ImportGoogleKeepNoteSuccess | ValidationProblem | NotFoundProblem | ConflictProblem,
     strawberry.union("ImportGoogleKeepNoteResult"),
+]
+
+ImportBankStatementResult = Annotated[
+    ImportBankStatementSuccess | ValidationProblem | NotFoundProblem | ConflictProblem,
+    strawberry.union("ImportBankStatementResult"),
 ]
 
 ReviewFinancialProposalResult = Annotated[
