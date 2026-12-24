@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from datetime import UTC, datetime
 from email.utils import parseaddr, parsedate_to_datetime
 from html import unescape
@@ -23,7 +24,13 @@ from app.connectors.contracts import (
 )
 from app.domain.enums import ConnectorType, NormalizedEventKind
 from app.domain.normalization import normalize_display_text
-from app.ingestion.contracts import NormalizedFinancialEventV1
+from app.ingestion.contracts import (
+    MAX_PAYMENT_IDENTIFIER_LENGTH,
+    MAX_PAYMENT_IDENTIFIERS,
+    MAX_TAG_LENGTH,
+    MAX_TAGS,
+    NormalizedFinancialEventV1,
+)
 from app.ingestion.errors import ConnectorContentError, ConnectorUnavailableError
 
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -41,16 +48,36 @@ MAX_SUBJECT_CHARS = 300
 _FINANCIAL_KEYWORDS = frozenset(
     {
         "amount",
+        "credit",
+        "debited",
+        "debit",
         "bill",
         "charged",
         "invoice",
         "order",
         "paid",
         "payment",
+        "payout",
         "purchase",
         "receipt",
+        "refund",
         "renewal",
         "subscription",
+        "transaction",
+    }
+)
+_TRANSACTIONAL_KEYWORDS = frozenset(
+    {
+        "charged",
+        "credit",
+        "debited",
+        "debit",
+        "invoice",
+        "order",
+        "paid",
+        "payment",
+        "receipt",
+        "refund",
         "transaction",
     }
 )
@@ -66,6 +93,66 @@ _RECURRING_KEYWORDS = frozenset(
         "subscription",
         "yearly",
     }
+)
+_BROADCAST_KEYWORDS = frozenset(
+    {
+        "blog",
+        "digest",
+        "newsletter",
+        "product news",
+        "tips",
+        "weekly update",
+    }
+)
+_SENDER_FINANCIAL_HINTS = frozenset(
+    {
+        "bank",
+        "billing",
+        "card",
+        "finance",
+        "pay",
+        "payments",
+        "upi",
+        "wallet",
+    }
+)
+_DEBIT_KEYWORDS = frozenset({"paid", "charged", "debit", "debited", "purchase"})
+_CREDIT_KEYWORDS = frozenset({"credit", "credited", "refund", "reversed", "received"})
+_AMOUNT_PATTERN = re.compile(
+    r"(?:(?:inr|usd|eur|gbp|rs\.?|₹|\$|€|£)\s*\d[\d,]*(?:\.\d{1,2})?"
+    r"|\d[\d,]*(?:\.\d{1,2})?\s*(?:inr|usd|eur|gbp))",
+    flags=re.IGNORECASE,
+)
+_PAYMENT_IDENTIFIER_PATTERNS = (
+    (
+        "txn",
+        re.compile(
+            r"\b(?:transaction(?:\s*id)?|txn(?:\s*id)?|payment\s*id)\s*[:#-]?\s*"
+            r"([a-z0-9][a-z0-9._/-]{4,63})\b",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        "utr",
+        re.compile(
+            r"\b(?:utr|rrn|upi(?:\s*ref(?:erence)?)?)\s*[:#-]?\s*([a-z0-9][a-z0-9._/-]{5,63})\b",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        "order",
+        re.compile(
+            r"\b(?:order(?:\s*(?:id|no|number))?)\s*[:#-]?\s*([a-z0-9][a-z0-9._/-]{3,63})\b",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        "invoice",
+        re.compile(
+            r"\b(?:invoice(?:\s*(?:id|no|number))?)\s*[:#-]?\s*([a-z0-9][a-z0-9._/-]{2,63})\b",
+            flags=re.IGNORECASE,
+        ),
+    ),
 )
 
 
@@ -224,12 +311,18 @@ class GmailReceiptConnector:
         tags = envelope.payload.get("tags", ["gmail"])
         if not isinstance(tags, list):
             tags = ["gmail"]
+        payment_identifiers = envelope.payload.get("payment_identifiers", [])
+        if not isinstance(payment_identifiers, list):
+            payment_identifiers = []
         return NormalizedFinancialEventV1(
             event_kind=NormalizedEventKind.UNKNOWN,
             description=subject or "Gmail financial message",
             occurred_at=envelope.occurred_at,
             merchant_name=sender_name,
             tags=tuple(tag for tag in tags if isinstance(tag, str)),
+            payment_identifiers=tuple(
+                item for item in payment_identifiers if isinstance(item, str)
+            ),
             confidence=None,
         )
 
@@ -282,18 +375,34 @@ def _minimize_message(message: _GmailMessage) -> ConnectorEnvelope | None:
             subject.casefold(),
             sender_address.casefold(),
             snippet.casefold(),
-            body[:1_000].casefold(),
+            body[:1_500].casefold(),
         ]
     )
-    if not any(keyword in relevance_text for keyword in _FINANCIAL_KEYWORDS):
+    identifier_text = " ".join([subject.casefold(), snippet.casefold(), body[:1_500].casefold()])
+    if not _is_relevant_financial_message(relevance_text, sender_domain):
         return None
 
-    tags = ["gmail", "receipt"]
-    if any(keyword in relevance_text for keyword in _RECURRING_KEYWORDS):
-        tags.append("subscription")
+    tags = _classify_tags(relevance_text)
+    payment_identifiers = _extract_payment_identifiers(identifier_text)
     occurred_at = _message_occurred_at(message, headers.get("date"))
+    sender_display = sender_name or sender_domain
     extraction_text = normalize_display_text(
-        "\n".join(part for part in [subject, snippet, body] if part)
+        "\n".join(
+            part
+            for part in [
+                f"Subject: {subject}" if subject else "",
+                f"Sender: {sender_display}" if sender_display else "",
+                f"Snippet: {snippet}" if snippet else "",
+                f"Suggested tags: {', '.join(tags)}",
+                (
+                    f"Payment identifiers: {', '.join(payment_identifiers)}"
+                    if payment_identifiers
+                    else ""
+                ),
+                body,
+            ]
+            if part
+        )
     )[:MAX_BODY_CHARS]
     merchant_name = sender_name or sender_domain.split(".", maxsplit=1)[0].replace("-", " ").title()
     return ConnectorEnvelope(
@@ -306,6 +415,7 @@ def _minimize_message(message: _GmailMessage) -> ConnectorEnvelope | None:
             "sender_domain": sender_domain,
             "extraction_text": extraction_text,
             "tags": tags,
+            "payment_identifiers": payment_identifiers,
         },
         locator={
             "messageId": message.id,
@@ -382,3 +492,70 @@ def _strip_html(value: str) -> str:
 def _payload_text(payload: dict[str, Any], key: str) -> str | None:
     value = payload.get(key)
     return value if isinstance(value, str) and value else None
+
+
+def _is_relevant_financial_message(
+    relevance_text: str,
+    sender_domain: str,
+) -> bool:
+    has_financial_keyword = any(keyword in relevance_text for keyword in _FINANCIAL_KEYWORDS)
+    if not has_financial_keyword:
+        return False
+    has_amount = _AMOUNT_PATTERN.search(relevance_text) is not None
+    has_transactional_anchor = any(keyword in relevance_text for keyword in _TRANSACTIONAL_KEYWORDS)
+    has_sender_hint = any(hint in sender_domain for hint in _SENDER_FINANCIAL_HINTS)
+    if not (has_amount or has_transactional_anchor or has_sender_hint):
+        return False
+    looks_broadcast = any(keyword in relevance_text for keyword in _BROADCAST_KEYWORDS)
+    return not (looks_broadcast and not (has_amount or has_transactional_anchor))
+
+
+def _classify_tags(relevance_text: str) -> list[str]:
+    tags = ["gmail"]
+    if any(keyword in relevance_text for keyword in {"receipt", "invoice", "order"}):
+        tags.append("receipt")
+    if any(keyword in relevance_text for keyword in _TRANSACTIONAL_KEYWORDS):
+        tags.append("payment")
+    if any(keyword in relevance_text for keyword in _DEBIT_KEYWORDS):
+        tags.append("debit")
+    if any(keyword in relevance_text for keyword in _CREDIT_KEYWORDS):
+        tags.append("credit")
+    if any(keyword in relevance_text for keyword in _RECURRING_KEYWORDS):
+        tags.append("subscription")
+    if len(tags) == 1:
+        tags.append("payment")
+    return _bounded_unique_tags(tags)
+
+
+def _bounded_unique_tags(candidates: list[str]) -> list[str]:
+    tags: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        normalized = normalize_display_text(candidate)
+        if not normalized:
+            continue
+        tag = normalized[:MAX_TAG_LENGTH]
+        lookup = tag.casefold()
+        if lookup in seen:
+            continue
+        seen.add(lookup)
+        tags.append(tag)
+        if len(tags) == MAX_TAGS:
+            break
+    return tags
+
+
+def _extract_payment_identifiers(relevance_text: str) -> list[str]:
+    identifiers: list[str] = []
+    seen: set[str] = set()
+    for namespace, pattern in _PAYMENT_IDENTIFIER_PATTERNS:
+        for match in pattern.finditer(relevance_text):
+            value = match.group(1).strip().strip(".,;:)").lstrip("#").casefold()
+            identifier = f"{namespace}:{value}"
+            if len(identifier) > MAX_PAYMENT_IDENTIFIER_LENGTH or identifier in seen:
+                continue
+            seen.add(identifier)
+            identifiers.append(identifier)
+            if len(identifiers) == MAX_PAYMENT_IDENTIFIERS:
+                return identifiers
+    return identifiers
