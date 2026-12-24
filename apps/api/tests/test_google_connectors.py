@@ -80,7 +80,15 @@ async def test_gmail_fetch_minimizes_and_filters_financial_messages() -> None:
     assert envelope.payload["subject"] == "Your Google Play subscription receipt"
     assert envelope.payload["sender_name"] == "Google Play"
     assert envelope.payload["sender_domain"] == "google.com"
-    assert envelope.payload["tags"] == ["gmail", "receipt", "subscription"]
+    assert set(envelope.payload["tags"]) >= {
+        "gmail",
+        "receipt",
+        "payment",
+        "subscription",
+    }
+    assert "debit" in envelope.payload["tags"]
+    assert envelope.payload["payment_identifiers"] == []
+    assert "Suggested tags" in envelope.payload["extraction_text"]
     assert "fixture-value" not in json.dumps(envelope.model_dump(mode="json"))
     assert "payments-noreply@google.com" not in json.dumps(envelope.model_dump(mode="json"))
     assert len(requests) == 3
@@ -88,7 +96,92 @@ async def test_gmail_fetch_minimizes_and_filters_financial_messages() -> None:
     normalized = connector.normalize(envelope)
     assert normalized.event_kind is NormalizedEventKind.UNKNOWN
     assert normalized.merchant_name == "Google Play"
-    assert normalized.tags == ("gmail", "receipt", "subscription")
+    assert set(normalized.tags) >= {"gmail", "receipt", "payment", "subscription"}
+    assert "debit" in normalized.tags
+
+
+@pytest.mark.asyncio
+async def test_gmail_filters_broadcast_messages_without_transaction_signals() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(
+                200,
+                json={
+                    "messages": [{"id": "newsletter-1"}],
+                },
+            )
+        if request.url.path.endswith("/newsletter-1"):
+            return httpx.Response(
+                200,
+                json=_gmail_message(
+                    message_id="newsletter-1",
+                    subject="Subscription newsletter and weekly update",
+                    sender="News <digest@example.test>",
+                    snippet="Tips for improving your productivity this week.",
+                    body="<p>Read our weekly digest.</p>",
+                ),
+            )
+        raise AssertionError(f"Unexpected path: {request.url.path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        connector = GmailReceiptConnector(
+            access_token="fixture-value",
+            client=client,
+            api_base_url="https://gmail.example.test",
+            max_results=25,
+        )
+        batch = await connector.fetch({})
+
+    assert batch.events == ()
+
+
+@pytest.mark.asyncio
+async def test_gmail_extracts_payment_identifiers_and_direction_tags() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(
+                200,
+                json={"messages": [{"id": "payment-1", "threadId": "thread-payment"}]},
+            )
+        if request.url.path.endswith("/payment-1"):
+            return httpx.Response(
+                200,
+                json=_gmail_message(
+                    message_id="payment-1",
+                    subject="Payment receipt for order #A91X",
+                    sender="Merchant <billing@example-pay.test>",
+                    snippet="Transaction ID TXN-8891, UTR 123456789012",
+                    body=("<p>INR 1200 debited for order ORD-55A7. Invoice ID INV-7731.</p>"),
+                ),
+            )
+        raise AssertionError(f"Unexpected path: {request.url.path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        connector = GmailReceiptConnector(
+            access_token="fixture-value",
+            client=client,
+            api_base_url="https://gmail.example.test",
+            max_results=10,
+        )
+        batch = await connector.fetch({})
+
+    assert len(batch.events) == 1
+    envelope = batch.events[0]
+    assert set(envelope.payload["tags"]) >= {"gmail", "payment", "debit", "receipt"}
+    assert set(envelope.payload["payment_identifiers"]) >= {
+        "txn:txn-8891",
+        "utr:123456789012",
+        "order:ord-55a7",
+        "invoice:inv-7731",
+    }
+    assert "Payment identifiers: " in envelope.payload["extraction_text"]
+
+    normalized = connector.normalize(envelope)
+    assert set(normalized.tags) >= {"gmail", "payment", "debit"}
+    assert set(normalized.payment_identifiers) >= {
+        "txn:txn-8891",
+        "utr:123456789012",
+    }
 
 
 @pytest.mark.asyncio
