@@ -23,6 +23,8 @@ export const FINANCIAL_PROPOSAL_FIELDS = gql`
     confidence
     status
     reviewReasons
+    reviewComment
+    reviewIteration
     provider
     model
     promptVersion
@@ -128,6 +130,25 @@ export const REJECT_FINANCIAL_PROPOSAL_MUTATION = gql`
   ${FINANCIAL_PROPOSAL_FIELDS}
 `;
 
+export const REREVIEW_FINANCIAL_PROPOSAL_MUTATION = gql`
+  mutation RereviewFinancialProposal($input: RereviewFinancialProposalInput!) {
+    rereviewFinancialProposal(input: $input) {
+      __typename
+      ... on ReviewFinancialProposalSuccess {
+        proposal {
+          ...FinancialProposalFields
+        }
+      }
+      ... on ClientProblem {
+        code
+        message
+        field
+      }
+    }
+  }
+  ${FINANCIAL_PROPOSAL_FIELDS}
+`;
+
 export type FinancialEventKind =
   | 'EXPENSE'
   | 'INCOME'
@@ -169,6 +190,8 @@ export interface FinancialEventProposalData {
   readonly confidence: string;
   readonly status: FinancialProposalStatus;
   readonly reviewReasons: readonly string[];
+  readonly reviewComment: string | null;
+  readonly reviewIteration: number;
   readonly provider: string;
   readonly model: string;
   readonly promptVersion: string;
@@ -244,6 +267,22 @@ export interface ApproveFinancialProposalMutationData {
 
 export interface RejectFinancialProposalMutationData {
   readonly rejectFinancialProposal:
+    | {
+        readonly __typename: 'ReviewFinancialProposalSuccess';
+        readonly proposal: FinancialEventProposalData;
+      }
+    | ClientProblemResult;
+}
+
+export interface RereviewFinancialProposalMutationVariables {
+  readonly input: {
+    readonly id: string;
+    readonly comment: string;
+  };
+}
+
+export interface RereviewFinancialProposalMutationData {
+  readonly rereviewFinancialProposal:
     | {
         readonly __typename: 'ReviewFinancialProposalSuccess';
         readonly proposal: FinancialEventProposalData;

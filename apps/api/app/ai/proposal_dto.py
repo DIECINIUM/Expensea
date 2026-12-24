@@ -48,6 +48,8 @@ class FinancialEventProposalView:
     confidence: Decimal
     status: ProposalStatus
     review_reasons: tuple[str, ...]
+    review_comment: str | None
+    review_iteration: int
     provider: str
     model: str
     prompt_version: str

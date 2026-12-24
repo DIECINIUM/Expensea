@@ -182,6 +182,8 @@ export const dashboardQueryData = {
       confidence: '0.9300',
       status: 'NEEDS_REVIEW',
       reviewReasons: ['AI_REVIEW_REQUIRED'],
+      reviewComment: null,
+      reviewIteration: 1,
       provider: 'ollama',
       model: 'gemma4:e4b',
       promptVersion: '1',

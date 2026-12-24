@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.errors import AIError, AIOutputError, ProposalReviewError
 from app.ai.extraction import (
+    FinancialExtractionResult,
     FinancialNoteExtractor,
     NoteExtractionContext,
 )
@@ -47,7 +48,7 @@ from app.domain.enums import (
     TransactionStatus,
     TransactionType,
 )
-from app.domain.normalization import normalize_lookup_text
+from app.domain.normalization import normalize_display_text, normalize_lookup_text
 from app.ingestion.contracts import NormalizedFinancialEventV1
 from app.ingestion.repository import IngestionRepository
 from app.ingestion.service import IngestionService
@@ -253,6 +254,84 @@ class FinancialProposalService:
         """Return the owner review queue without exposing raw source text."""
         async with self._database.session_factory()() as session:
             return await ProposalRepository(session).list(user_id, status=status)
+
+    async def rereview(
+        self,
+        user_id: UUID,
+        proposal_id: UUID,
+        *,
+        comment: str,
+    ) -> FinancialEventProposalView:
+        """Re-run extraction for one pending proposal using explicit reviewer guidance."""
+        normalized_comment = normalize_display_text(comment)
+        if not normalized_comment:
+            raise ProposalReviewError(
+                code="PROPOSAL_REVIEW_COMMENT_REQUIRED",
+                message="Add a review comment before requesting new suggestions.",
+            )
+        if len(normalized_comment) > 500:
+            raise ProposalReviewError(
+                code="PROPOSAL_REVIEW_COMMENT_TOO_LONG",
+                message="The review comment exceeds the 500-character limit.",
+            )
+
+        async with self._database.session_factory()() as session:
+            repository = ProposalRepository(session)
+            existing = await repository.get(user_id, proposal_id)
+            if existing is None:
+                raise ProposalReviewError(
+                    code="PROPOSAL_NOT_FOUND",
+                    message="The financial event proposal was not found.",
+                )
+            if existing.status is not ProposalStatus.NEEDS_REVIEW:
+                raise ProposalReviewError(
+                    code="PROPOSAL_ALREADY_REVIEWED",
+                    message="Only pending proposals can be re-reviewed.",
+                )
+            raw_context = await repository.raw_extraction_context(user_id, existing.raw_event_id)
+        if raw_context is None:
+            raise ProposalReviewError(
+                code="RAW_EVENT_NOT_FOUND",
+                message="The source event was not found.",
+            )
+
+        extraction_text = raw_context.payload.get("extraction_text")
+        if not isinstance(extraction_text, str) or not extraction_text.strip():
+            raise ProposalReviewError(
+                code="SOURCE_TEXT_NOT_AVAILABLE",
+                message="The source event has no supported text to extract.",
+            )
+        source_timestamp = raw_context.occurred_at or self._now()
+        try:
+            extraction = await self._extractor.extract(
+                _rereview_prompt_input(extraction_text, normalized_comment),
+                NoteExtractionContext(
+                    source_timestamp=source_timestamp,
+                    timezone=raw_context.timezone,
+                    default_currency=raw_context.default_currency,
+                ),
+            )
+        except AIError as exc:
+            await self._record_extraction_failure(user_id, raw_context.raw_event_id, exc.code)
+            raise
+
+        async with self._database.session_factory()() as session, session.begin():
+            repository = ProposalRepository(session)
+            proposal = self._require_pending(await repository.lock(user_id, proposal_id))
+            source = await repository.source_for_proposal(user_id, proposal)
+            self._apply_extraction_refresh(
+                proposal,
+                extraction,
+                review_comment=normalized_comment,
+            )
+            processing = await IngestionRepository(session).get_processing(
+                user_id,
+                proposal.raw_event_id,
+                for_update=True,
+            )
+            processing.last_error_code = None
+            await repository.flush()
+            return proposal_view_from_model(proposal, source)
 
     async def reject(
         self,
@@ -521,6 +600,45 @@ class FinancialProposalService:
             processing.last_error_code = error_code
 
     @staticmethod
+    def _apply_extraction_refresh(
+        proposal: FinancialEventProposal,
+        extraction: FinancialExtractionResult,
+        *,
+        review_comment: str,
+    ) -> None:
+        event = extraction.event
+        proposal.event_kind = event.event_kind
+        proposal.amount = event.amount
+        proposal.currency = event.currency
+        proposal.description = event.description
+        proposal.occurred_at = event.occurred_at
+        proposal.due_date = event.due_date
+        proposal.merchant_name = event.merchant_name
+        proposal.counterparty = event.counterparty
+        proposal.recurrence_rule = event.recurrence_rule
+        proposal.next_expected_date = event.next_expected_date
+        proposal.category_hint = event.category_hint
+        proposal.tags = list(event.tags)
+        proposal.confidence = event.confidence
+        proposal.status = ProposalStatus.NEEDS_REVIEW
+        proposal.review_reasons = list(extraction.review_reasons)
+        proposal.review_comment = review_comment
+        proposal.review_iteration += 1
+        proposal.provider = extraction.telemetry.provider
+        proposal.model = extraction.telemetry.model
+        proposal.prompt_name = extraction.prompt_name
+        proposal.prompt_version = extraction.prompt_version
+        proposal.schema_version = extraction.schema_version
+        proposal.latency_ms = extraction.telemetry.latency_ms
+        proposal.input_tokens = extraction.telemetry.input_tokens
+        proposal.output_tokens = extraction.telemetry.output_tokens
+        proposal.provider_attempt_count = extraction.telemetry.attempt_count
+        proposal.transaction_id = None
+        proposal.receivable_id = None
+        proposal.payable_id = None
+        proposal.recurring_payment_id = None
+
+    @staticmethod
     def _require_pending(
         proposal: FinancialEventProposal | None,
     ) -> FinancialEventProposal:
@@ -572,3 +690,7 @@ class FinancialProposalService:
                 message="The proposal service clock must include a timezone offset.",
             )
         return instant.astimezone(UTC)
+
+
+def _rereview_prompt_input(note: str, review_comment: str) -> str:
+    return f"{note}\n\nREVIEWER_COMMENT\n{review_comment}\nEND_REVIEWER_COMMENT"

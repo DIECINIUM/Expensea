@@ -121,6 +121,8 @@ class ProposalRepository:
                 input_tokens=extraction.telemetry.input_tokens,
                 output_tokens=extraction.telemetry.output_tokens,
                 provider_attempt_count=extraction.telemetry.attempt_count,
+                review_comment=None,
+                review_iteration=1,
             )
             .on_conflict_do_nothing(
                 constraint="uq_financial_event_proposals_raw_prompt",
@@ -277,6 +279,8 @@ def _proposal_view(
         confidence=proposal.confidence,
         status=proposal.status,
         review_reasons=tuple(item for item in proposal.review_reasons if isinstance(item, str)),
+        review_comment=proposal.review_comment,
+        review_iteration=proposal.review_iteration,
         provider=proposal.provider,
         model=proposal.model,
         prompt_version=proposal.prompt_version,
