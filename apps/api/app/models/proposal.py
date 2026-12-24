@@ -118,6 +118,14 @@ class FinancialEventProposal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="provider_attempt_count_range",
         ),
         CheckConstraint(
+            "review_comment IS NULL OR char_length(btrim(review_comment)) > 0",
+            name="review_comment_not_blank_when_present",
+        ),
+        CheckConstraint(
+            "review_iteration >= 1",
+            name="review_iteration_minimum",
+        ),
+        CheckConstraint(
             "num_nonnulls(transaction_id, receivable_id, payable_id, recurring_payment_id) <= 1",
             name="at_most_one_canonical_target",
         ),
@@ -216,6 +224,13 @@ class FinancialEventProposal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     provider_attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
+    review_comment: Mapped[str | None] = mapped_column(String(500))
+    review_iteration: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         default=1,

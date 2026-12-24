@@ -341,6 +341,8 @@ def map_financial_event_proposal(
         confidence=money_string(value.confidence),
         status=ProposalStatusValue[value.status.name],
         review_reasons=list(value.review_reasons),
+        review_comment=value.review_comment,
+        review_iteration=value.review_iteration,
         provider=value.provider,
         model=value.model,
         prompt_version=value.prompt_version,

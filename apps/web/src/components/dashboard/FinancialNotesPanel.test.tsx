@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FinancialNotesPanel } from './FinancialNotesPanel';
 import {
   APPROVE_FINANCIAL_PROPOSAL_MUTATION,
+  REREVIEW_FINANCIAL_PROPOSAL_MUTATION,
   IMPORT_BANK_STATEMENT_MUTATION,
   SUBMIT_FINANCIAL_NOTE_MUTATION,
   type FinancialEventProposalData,
@@ -23,6 +24,8 @@ function extractedProposal(): FinancialEventProposalData {
     amount: '450.0000',
     merchantName: 'Example Cabs',
     tags: ['Travel'],
+    reviewComment: null,
+    reviewIteration: 1,
   };
 }
 
@@ -171,6 +174,62 @@ describe('FinancialNotesPanel', () => {
     expect(
       await screen.findByText(/note extracted into a proposal/i),
     ).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it('re-reviews a proposal with a comment and refreshes the queue', async () => {
+    const user = userEvent.setup();
+    const onChanged = vi.fn().mockResolvedValue(undefined);
+    const refreshed = {
+      ...existingProposal,
+      eventKind: 'REFUND' as const,
+      description: 'Cab refund from Example Cabs',
+      reviewComment: 'This was refunded next day.',
+      reviewIteration: 2,
+    };
+
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: {
+              query: REREVIEW_FINANCIAL_PROPOSAL_MUTATION,
+              variables: {
+                input: {
+                  id: existingProposal.id,
+                  comment: 'This was refunded next day.',
+                },
+              },
+            },
+            result: {
+              data: {
+                rereviewFinancialProposal: {
+                  __typename: 'ReviewFinancialProposalSuccess',
+                  proposal: refreshed,
+                },
+              },
+            },
+          },
+        ]}
+      >
+        <FinancialNotesPanel
+          proposals={[existingProposal]}
+          onChanged={onChanged}
+        />
+      </MockedProvider>,
+    );
+
+    await user.type(
+      screen.getByLabelText(/re-review comment/i),
+      'This was refunded next day.',
+    );
+    await user.click(
+      screen.getByRole('button', {
+        name: /request re-review for music subscription/i,
+      }),
+    );
+
+    expect(await screen.findByText(/proposal refreshed with your comment/i)).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledOnce();
   });
 
