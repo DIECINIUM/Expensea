@@ -44,6 +44,8 @@ fastapi==0.139.2
     # via
     #   spendgraph-api (apps/api/pyproject.toml)
     #   strawberry-graphql
+et-xmlfile==2.0.0
+    # via openpyxl
 filelock==3.32.0
     # via cachecontrol
 googleapis-common-protos==1.75.5
@@ -87,6 +89,8 @@ mypy==1.20.2
     # via spendgraph-api (apps/api/pyproject.toml)
 mypy-extensions==1.1.0
     # via mypy
+msoffcrypto-tool==5.4.2
+    # via spendgraph-api (apps/api/pyproject.toml)
 opentelemetry-api==1.45.1
     # via
     #   spendgraph-api (apps/api/pyproject.toml)
@@ -113,6 +117,10 @@ opentelemetry-sdk==1.45.1
     #   opentelemetry-exporter-otlp-proto-http
 opentelemetry-semantic-conventions==0.66b1
     # via opentelemetry-sdk
+olefile==0.47
+    # via msoffcrypto-tool
+openpyxl==3.1.5
+    # via spendgraph-api (apps/api/pyproject.toml)
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
 packaging==26.2
@@ -168,6 +176,8 @@ pyjwt==2.15.1
     # via spendgraph-api (apps/api/pyproject.toml)
 pyparsing==3.3.2
     # via pip-requirements-parser
+pypdf==6.21.4
+    # via spendgraph-api (apps/api/pyproject.toml)
 pytest==8.4.2
     # via
     #   spendgraph-api (apps/api/pyproject.toml)

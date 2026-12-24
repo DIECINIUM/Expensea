@@ -15,8 +15,8 @@ contains:
 - people, receivables, payables, partial settlements, and outstanding balances;
 - manually managed recurring payments and recorded occurrences;
 - immutable raw events, normalized events, evidence, and replay-safe ingestion;
-- manual-note, mock-receipt, bounded CSV, Gmail receipt, and Google Keep Takeout
-  connector adapters;
+- manual-note, mock-receipt, bounded CSV, Gmail receipt, Google Keep Takeout,
+  and bank-statement upload connector adapters;
 - schema-constrained natural-language extraction through a provider-neutral AI
   boundary;
 - persisted proposals with model/prompt metadata and explicit approve/reject
@@ -132,6 +132,13 @@ For Google Keep:
 1. export notes with Google Takeout;
 2. choose an individual note `.json` file in the AI inbox; and
 3. approve or reject the extracted proposal.
+
+For bank statements:
+
+1. open AI inbox → Bank statement upload;
+2. choose one PDF or XLSX statement (up to 2 MiB);
+3. provide a password when the statement is encrypted; and
+4. review the generated proposal before any ledger approval.
 
 The import ignores attachments and trashed/empty notes and accepts at most 64 KiB per
 note. The Gmail adapter uses the official read-only API path and filters likely
@@ -307,7 +314,7 @@ The current API includes:
 - typed mutations for manual transactions, categories, people, obligations,
   settlements, recurring status transitions, and recording occurrences;
 - pending financial-event proposals;
-- manual financial-note and Google Keep note extraction; and
+- manual financial-note, Google Keep note, and bank-statement extraction; and
 - locked proposal approval/rejection with typed client-safe errors;
 - reconciliation cases with score, reasons, source/candidate comparison, and action
   history; and
