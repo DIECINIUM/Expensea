@@ -131,6 +131,9 @@ export function FinancialNotesPanel({
     error: null,
   });
   const [ocrFeedback, setOcrFeedback] = useState<Feedback>({
+    confirmation: null,
+    error: null,
+  });
   const [bankFeedback, setBankFeedback] = useState<Feedback>({
     confirmation: null,
     error: null,
