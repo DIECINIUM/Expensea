@@ -1,5 +1,7 @@
 """Phase 1 GraphQL mutations."""
 
+import base64
+import binascii
 from datetime import date, datetime
 from typing import cast
 from uuid import UUID
@@ -8,6 +10,7 @@ import strawberry
 from strawberry.types import Info
 
 from app.ai.errors import AIError, ProposalReviewError
+from app.connectors.bank_statement import MAX_BANK_STATEMENT_DOCUMENT_BYTES
 from app.graphql.context import GraphQLContext
 from app.graphql.mappers import (
     map_category,
@@ -55,6 +58,9 @@ from app.graphql.types import (
     CreateTransactionInput,
     CreateTransactionResult,
     CreateTransactionSuccess,
+    ImportBankStatementInput,
+    ImportBankStatementResult,
+    ImportBankStatementSuccess,
     ImportGoogleKeepNoteInput,
     ImportGoogleKeepNoteResult,
     ImportGoogleKeepNoteSuccess,
@@ -263,6 +269,43 @@ class Mutation:
             proposal=(map_financial_event_proposal(proposal) if proposal is not None else None),
             ignored=proposal is None,
         )
+
+    @strawberry.mutation
+    async def import_bank_statement(
+        self,
+        info: Info[GraphQLContext, None],
+        input: ImportBankStatementInput,
+    ) -> ImportBankStatementResult:
+        """Import one user-selected bank statement and queue extraction for review."""
+        user_id = require_user_id(info.context)
+        try:
+            content = base64.b64decode(input.content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            return ValidationProblem(
+                code="INVALID_BANK_STATEMENT_CONTENT",
+                message="The bank statement payload must be valid Base64.",
+                field="contentBase64",
+            )
+        if len(content) > MAX_BANK_STATEMENT_DOCUMENT_BYTES:
+            return ValidationProblem(
+                code="BANK_STATEMENT_TOO_LARGE",
+                message="The bank statement exceeds the 2 MiB import limit.",
+                field="contentBase64",
+            )
+        try:
+            proposal = await info.context.proposals.submit_bank_statement_document(
+                user_id,
+                filename=input.filename,
+                content=content,
+                password=input.password,
+            )
+        except LedgerNotFoundError as exc:
+            return NotFoundProblem(code=exc.code, message=exc.message, field=exc.field)
+        except LedgerConflictError as exc:
+            return ConflictProblem(code=exc.code, message=exc.message, field=exc.field)
+        except (AIError, IngestionError) as exc:
+            return _proposal_problem(exc)
+        return ImportBankStatementSuccess(proposal=map_financial_event_proposal(proposal))
 
     @strawberry.mutation
     async def approve_financial_proposal(

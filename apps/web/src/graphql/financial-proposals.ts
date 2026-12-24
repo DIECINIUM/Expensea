@@ -71,6 +71,25 @@ export const IMPORT_GOOGLE_KEEP_NOTE_MUTATION = gql`
   ${FINANCIAL_PROPOSAL_FIELDS}
 `;
 
+export const IMPORT_BANK_STATEMENT_MUTATION = gql`
+  mutation ImportBankStatement($input: ImportBankStatementInput!) {
+    importBankStatement(input: $input) {
+      __typename
+      ... on ImportBankStatementSuccess {
+        proposal {
+          ...FinancialProposalFields
+        }
+      }
+      ... on ClientProblem {
+        code
+        message
+        field
+      }
+    }
+  }
+  ${FINANCIAL_PROPOSAL_FIELDS}
+`;
+
 export const APPROVE_FINANCIAL_PROPOSAL_MUTATION = gql`
   mutation ApproveFinancialProposal($id: ID!) {
     approveFinancialProposal(id: $id) {
@@ -189,6 +208,23 @@ export interface ImportGoogleKeepNoteMutationData {
         readonly __typename: 'ImportGoogleKeepNoteSuccess';
         readonly ignored: boolean;
         readonly proposal: FinancialEventProposalData | null;
+      }
+    | ClientProblemResult;
+}
+
+export interface ImportBankStatementMutationVariables {
+  readonly input: {
+    readonly filename: string;
+    readonly contentBase64: string;
+    readonly password?: string | null;
+  };
+}
+
+export interface ImportBankStatementMutationData {
+  readonly importBankStatement:
+    | {
+        readonly __typename: 'ImportBankStatementSuccess';
+        readonly proposal: FinancialEventProposalData;
       }
     | ClientProblemResult;
 }

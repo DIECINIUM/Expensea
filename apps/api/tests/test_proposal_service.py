@@ -1,10 +1,12 @@
 """PostgreSQL integration tests for extraction persistence and review actions."""
 
+import io
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
 import pytest
+from openpyxl import Workbook
 from sqlalchemy import func, select
 
 from app.ai.errors import AIProviderError, ProposalReviewError
@@ -61,6 +63,18 @@ def _service(
         ),
         provider,
     )
+
+
+def _xlsx_document() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Statement"
+    sheet.append(["Date", "Description", "Debit", "Credit"])
+    sheet.append(["2026-07-24", "UPI grocery payment", 450, None])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    return stream.getvalue()
 
 
 @pytest.mark.database
@@ -278,3 +292,39 @@ async def test_rejection_and_provider_failure_never_create_canonical_records(
             )
         )
     assert processing is not None
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_bank_statement_upload_creates_proposal_for_review(
+    isolated_database: Database,
+) -> None:
+    await _seed_owner(isolated_database)
+    service, _ = _service(
+        isolated_database,
+        [
+            {
+                "event_kind": "expense",
+                "amount": "450.0000",
+                "currency": "INR",
+                "description": "UPI grocery payment",
+                "occurred_at": "2026-07-24T10:00:00+05:30",
+                "merchant_name": "Example Store",
+                "category_hint": "Groceries",
+                "tags": ["bank-statement", "grocery"],
+                "confidence": "0.9200",
+            }
+        ],
+    )
+
+    proposal = await service.submit_bank_statement_document(
+        OWNER_ID,
+        filename="statement.xlsx",
+        content=_xlsx_document(),
+        password=None,
+    )
+
+    assert proposal.status is ProposalStatus.NEEDS_REVIEW
+    assert proposal.source.value == "manual_note"
+    assert proposal.tags == ("bank-statement", "grocery")
+    assert proposal.canonical_target_id is None

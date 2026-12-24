@@ -40,6 +40,7 @@ class AIProvider(StrEnum):
 
     DISABLED = "disabled"
     OLLAMA = "ollama"
+    GEMINI = "gemini"
 
 
 DEFAULT_DEV_USER_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -94,6 +95,7 @@ class Settings(BaseSettings):
     ai_provider: AIProvider = AIProvider.DISABLED
     ai_base_url: str = "http://127.0.0.1:11434"
     ai_model: str = Field(default="gemma4:e4b", min_length=1, max_length=120)
+    ai_api_key: str = Field(default="", repr=False)
     ai_request_timeout_seconds: float = Field(default=120.0, ge=1, le=300)
     ai_max_attempts: int = Field(default=2, ge=1, le=4)
     ai_retry_backoff_seconds: float = Field(default=0.25, ge=0, le=10)
@@ -222,6 +224,12 @@ class Settings(BaseSettings):
             raise ValueError("AI_MODEL cannot be blank")
         return normalized
 
+    @field_validator("ai_api_key")
+    @classmethod
+    def normalize_ai_api_key(cls, value: str) -> str:
+        """Normalize optional provider secrets while preserving exact key text."""
+        return value.strip()
+
     @field_validator("cors_origins")
     @classmethod
     def validate_cors_origins(cls, value: str) -> str:
@@ -316,6 +324,8 @@ class Settings(BaseSettings):
             not self.gmail_client_secret or not self.token_encryption_active_key_id
         ):
             raise ValueError("Gmail requires client secret and an external encryption keyring")
+        if self.ai_provider is AIProvider.GEMINI and not self.ai_api_key:
+            raise ValueError("AI_API_KEY is required when AI_PROVIDER=gemini")
         if self.token_encryption_active_key_id:
             from cryptography.fernet import Fernet
 
