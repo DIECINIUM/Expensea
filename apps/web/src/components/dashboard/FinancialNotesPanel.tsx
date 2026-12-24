@@ -844,13 +844,13 @@ export function FinancialNotesPanel({
                     Gmail
                   </h3>
                   <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[9px] font-semibold text-slate-700">
-                    OAuth setup pending
+                    Connect in Gmail panel
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-4 text-slate-600">
-                  The read-only receipt and subscription adapter is ready.
-                  Account connection stays unavailable until secure Google OAuth
-                  credentials and consent are configured.
+                  Connect Gmail in the Gmail connection panel, then sync one
+                  page to add payment emails into this review queue before any
+                  ledger approval.
                 </p>
               </div>
             </div>
