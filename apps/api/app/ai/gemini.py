@@ -232,9 +232,25 @@ def _candidate_text(candidate: _GeminiCandidate) -> str | None:
     return None
 
 
-def _gemini_compatible_schema(value: Any) -> Any:
+def _gemini_compatible_schema(
+    value: Any,
+    *,
+    definitions: dict[str, Any] | None = None,
+) -> Any:
     """Map one JSON Schema subset to the Gemini response-schema shape."""
     if isinstance(value, dict):
+        if definitions is None:
+            defs = value.get("$defs")
+            if isinstance(defs, dict):
+                definitions = defs
+        reference = value.get("$ref")
+        if isinstance(reference, str) and reference.startswith("#/$defs/") and definitions:
+            key = reference.rsplit("/", 1)[-1]
+            target = definitions.get(key)
+            if isinstance(target, dict):
+                merged = {**target, **{k: v for k, v in value.items() if k != "$ref"}}
+                return _gemini_compatible_schema(merged, definitions=definitions)
+
         mapped: dict[str, Any] = {}
         for key, item in value.items():
             if key not in _ALLOWED_GEMINI_SCHEMA_KEYS:
@@ -242,8 +258,29 @@ def _gemini_compatible_schema(value: Any) -> Any:
             if key == "type" and isinstance(item, str):
                 mapped[key] = _GEMINI_TYPE_MAP.get(item.lower(), item.upper())
                 continue
-            mapped[key] = _gemini_compatible_schema(item)
+            if key == "properties" and isinstance(item, dict):
+                mapped[key] = {
+                    property_name: _gemini_compatible_schema(
+                        property_schema, definitions=definitions
+                    )
+                    for property_name, property_schema in item.items()
+                }
+                continue
+            if key == "required" and isinstance(item, list):
+                mapped[key] = [entry for entry in item if isinstance(entry, str)]
+                continue
+            mapped[key] = _gemini_compatible_schema(item, definitions=definitions)
+        if "required" in mapped and "properties" in mapped:
+            required = mapped["required"]
+            properties = mapped["properties"]
+            if isinstance(required, list) and isinstance(properties, dict):
+                allowed = {name for name in properties if isinstance(name, str)}
+                filtered = [entry for entry in required if entry in allowed]
+                if filtered:
+                    mapped["required"] = filtered
+                else:
+                    mapped.pop("required", None)
         return mapped
     if isinstance(value, list):
-        return [_gemini_compatible_schema(item) for item in value]
+        return [_gemini_compatible_schema(item, definitions=definitions) for item in value]
     return value

@@ -7,7 +7,8 @@ import pytest
 
 from app.ai.contracts import StructuredCompletionRequest
 from app.ai.errors import AIProviderError
-from app.ai.gemini import GeminiGenerateContentProvider
+from app.ai.extraction import ExtractedFinancialEvent
+from app.ai.gemini import GeminiGenerateContentProvider, _gemini_compatible_schema
 from app.ai.ollama import OllamaChatProvider
 
 
@@ -294,11 +295,41 @@ async def test_gemini_adapter_sends_api_key_and_parses_structured_response() -> 
     response_schema = generation_config["responseSchema"]
     assert isinstance(response_schema, dict)
     assert response_schema["type"] == "OBJECT"
+    assert response_schema["properties"] == {
+        "event_kind": {"type": "STRING"},
+    }
+    assert response_schema["required"] == ["event_kind"]
     assert completion.data == {"event_kind": "expense"}
     assert completion.telemetry.provider == "gemini"
     assert completion.telemetry.model == "gemini-2.0-flash"
     assert completion.telemetry.input_tokens == 17
     assert completion.telemetry.output_tokens == 5
+
+
+def test_gemini_schema_preserves_property_names_for_pydantic_models() -> None:
+    schema = _gemini_compatible_schema(ExtractedFinancialEvent.model_json_schema())
+    assert isinstance(schema, dict)
+    properties = schema.get("properties")
+    assert isinstance(properties, dict)
+    assert "event_kind" in properties
+    assert "description" in properties
+    event_kind = properties["event_kind"]
+    assert isinstance(event_kind, dict)
+    assert event_kind["type"] == "STRING"
+    assert set(event_kind["enum"]) >= {"expense", "income", "transfer", "unknown"}
+    recurrence_rule = properties["recurrence_rule"]
+    assert isinstance(recurrence_rule, dict)
+    variants = recurrence_rule["anyOf"]
+    assert isinstance(variants, list)
+    typed_variant = next(
+        variant
+        for variant in variants
+        if isinstance(variant, dict) and variant.get("type") == "STRING"
+    )
+    assert set(typed_variant["enum"]) >= {"weekly", "monthly", "quarterly", "yearly"}
+    required = schema.get("required", [])
+    assert isinstance(required, list)
+    assert all(field in properties for field in required)
 
 
 @pytest.mark.asyncio

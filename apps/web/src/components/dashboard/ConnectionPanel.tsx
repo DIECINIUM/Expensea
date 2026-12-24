@@ -10,6 +10,11 @@ interface ConnectionStatus {
   scope: string;
 }
 
+const primaryActionClassName =
+  'bg-ink-900 hover:bg-ink-800 inline-flex items-center rounded-lg px-3 py-2 text-[11px] font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50';
+const secondaryActionClassName =
+  'inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
+
 export function ConnectionPanel({
   onChanged,
 }: {
@@ -151,6 +156,7 @@ export function ConnectionPanel({
           )}
           <div className="flex flex-wrap gap-3">
             <button
+              className={primaryActionClassName}
               disabled={busy || !connection.configured}
               onClick={() => void action('connect')}
             >
@@ -159,6 +165,7 @@ export function ConnectionPanel({
                 : 'Reconnect Gmail'}
             </button>
             <button
+              className={secondaryActionClassName}
               disabled={
                 busy || !['connected', 'error'].includes(connection.status)
               }
@@ -167,6 +174,7 @@ export function ConnectionPanel({
               Sync one page
             </button>
             <button
+              className={secondaryActionClassName}
               disabled={
                 busy || !['connected', 'error'].includes(connection.status)
               }
@@ -175,6 +183,7 @@ export function ConnectionPanel({
               Refresh authorization
             </button>
             <button
+              className={secondaryActionClassName}
               disabled={busy || connection.status === 'disconnected'}
               onClick={() => void action('disconnect')}
             >
